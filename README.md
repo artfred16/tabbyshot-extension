@@ -23,45 +23,57 @@ device viewports in one click, lets you **preview** the results, then exports th
   enlarge it inline.
 - **Per-shot file naming** — rename any screenshot, and **include/exclude** individual
   shots from the export.
-- **Export as Images / ZIP / PDF** — one PDF page per viewport, sized to the shot.
-- **Works with other extensions installed** (LastPass, Grammarly, wallets, …) — capture
-  uses `captureVisibleTab`, not the DevTools debugger, so injected iframes don't block
-  it and there's no "debugging this browser" banner.
+- **Export as Images / ZIP / PDF** — one PDF page per viewport; PDFs embed JPEG when it's
+  smaller than PNG, per image, to keep file size down.
+- **Works with other extensions installed** (LastPass, Grammarly, wallets, …) — it
+  auto-falls-back from the debugger to an in-page **iframe** capture that **stays logged
+  in** (it re-injects your session cookie), so injected iframes don't block it.
+- **Auto-hide cookie banners** (a curated list of 89 consent-platform selectors) and
+  **bottom floating bars** (chat widgets, sticky footers), plus a custom "also hide"
+  CSS-selector field — under **Advanced settings**.
+- **Flash-free capture** — a fixed progress header with the page rendering centered below.
 
 ## How it works
 
 | Piece | Role |
 | --- | --- |
-| `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture options, then save a "job" to `chrome.storage` and open the results page. |
-| `background.js` | Service worker. Opens the URL in a **dedicated capture window**, then for each viewport: resizes the window to that width, scrolls the page and calls `chrome.tabs.captureVisibleTab` per tile, and **stitches** the tiles into one full-page image on an `OffscreenCanvas`. |
-| `results.html/.css/.js` | **Stable results tab.** Shows progress, then preview thumbnails (rename / include-exclude), and packages into ZIP (JSZip) / PDF (pdf-lib) / images and downloads. |
+| `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage`, and open the results page. |
+| `background.js` | Service worker. Picks the engine; for the **hidden** engine it captures via `chrome.debugger` in a background tab. For the **iframe** engine it sets up `declarativeNetRequest` rules (strip framing headers + inject the session cookie). |
+| `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), and packages into ZIP (JSZip) / PDF (pdf-lib) / images. |
+| `cookie-selectors.js` | Curated cookie-consent banner selectors, shared by both engines. |
 | `lib/` | Vendored `jszip` and `pdf-lib` (no network / CDN at runtime). |
 
-**Why `captureVisibleTab`, not `chrome.debugger`:** the debugger gives exact device
-emulation (any width, retina, mobile UA), **but** Chromium refuses to let it attach to —
-or emulate — any tab that contains another extension's injected iframe (LastPass
-autofill, Grammarly, wallets, …), failing with the misleading *"Cannot access a
-chrome-extension:// URL of different extension"*. That makes it unusable on real pages
-with those extensions installed. `captureVisibleTab` doesn't care about injected
-iframes, so it just works — at the cost of the limitations below.
+Two capture engines, chosen automatically per page (a quick `chrome.debugger` attach
+probe decides):
 
-**Why a dedicated capture window:** a real window can be resized per viewport and stays
-logged in (real top-level navigation, cookies sent). It opens, runs through the
-viewports, and closes automatically; your current window is left untouched.
+**1. Hidden (debugger).** When `chrome.debugger` can attach, the page renders in a
+background tab, is emulated per viewport (`Emulation.setDeviceMetricsOverride`), and is
+captured full-page in one shot (`Page.captureScreenshot`). Exact widths, retina, mobile
+UA, no visible window. **But** Chromium blocks the debugger on any tab containing another
+extension's injected iframe (LastPass autofill, Grammarly, wallets) — the misleading
+*"Cannot access a chrome-extension:// URL of different extension"*.
 
-**Why a results page (not the popup):** the popup closes whenever it loses focus —
-including when the capture window opens — which would drop the result. The results page
-is a normal tab, so it survives, and packaging + downloading happen there where the blob
-URL and `chrome.downloads` share one context.
+**2. Iframe (fallback — runs in the results tab).** When the debugger is blocked, the
+page loads in an **iframe inside the results tab** and is screenshot with
+`chrome.tabs.captureVisibleTab` (which doesn't care about injected iframes). Each viewport
+is a DOM resize → reliable widths incl. real mobile; widths wider than the screen scale to
+fit. `declarativeNetRequest` strips `X-Frame-Options`/CSP and re-injects your session
+cookie so **logged-in pages render logged-in**. It's flash-free: a progress header stays
+fixed on top and shots are cropped to the iframe region below it.
 
-### Limitations of the no-debugger approach
+**Why a results page (not the popup):** popups close when they lose focus, which would
+drop the capture. The results tab is stable, hosts the iframe engine, and packages +
+downloads where the blob URL and `chrome.downloads` share one context.
 
-- **Minimum width:** the browser won't make a window narrower than ~500px, so very small
-  mobile widths (375/393/412) are captured at that minimum. The preview labels the
-  **actual** captured width when it's clamped.
-- **No device-scale / mobile-UA emulation:** images use your display's pixel ratio; the
-  page is served its desktop user-agent.
-- **Fixed/sticky elements** may repeat down a stitched full-page image.
+### Trade-offs
+
+- The **iframe engine** strips framing headers and re-injects cookies (hence the
+  `declarativeNetRequest` + `cookies` permissions). Pages that hard-block framing, or that
+  authenticate via an httpOnly cookie read client-side, may still render logged-out.
+- **Widths > your screen** render at full layout but scaled down (lower resolution) rather
+  than clamped.
+- The **hidden engine** gives the best fidelity (exact retina/mobile) but only when no
+  extension injects iframes — e.g. a clean browser profile.
 
 ## Install (unpacked)
 
@@ -76,22 +88,21 @@ URL and `chrome.downloads` share one context.
 2. Click the toolbar icon.
 3. Check the viewports you want (or add custom ones); pick **Full page** on/off,
    **PNG/JPEG** (+ quality), and **Images / ZIP / PDF**.
-4. Click **Capture**. A capture window opens, runs through each viewport (resizing +
-   scrolling), then closes, and a **results tab** appears.
+4. Click **Capture**. The **results tab** opens and runs the capture (hidden background
+   tab, or — when blocked — an in-page iframe under a progress header).
 5. On the results tab: click a thumbnail to enlarge, rename shots, untick any you don't
    want, then click **Download**. Files land in your Downloads under a
    `tabbyshot-<host>-<timestamp>` name.
 
 ## Notes & limitations
 
-- Capture runs in a **dedicated window** that opens and closes automatically. It's a
-  real navigation, so logged-in pages (shared cookies) render fine; it reflects a fresh
-  load of the URL, not unsaved in-page state on your current tab.
-- **Works with password managers / Grammarly / wallets installed** — capture uses
-  `captureVisibleTab`, not the debugger, so nothing needs disabling and there's no
-  "debugging this browser" banner.
-- See **Limitations of the no-debugger approach** above: min window width clamps very
-  small mobile widths, no retina/mobile-UA emulation, fixed elements may repeat.
+- It captures a **fresh load** of the URL (shared cookies, so logged-in pages render
+  fine), not unsaved in-page state on your current tab.
+- **Works with password managers / Grammarly / wallets installed** — when they block the
+  debugger, it falls back to the iframe engine (which re-injects your session cookie), so
+  nothing needs disabling.
+- See **Trade-offs** above: widths bigger than your screen scale down, and the best
+  fidelity (exact retina/mobile) needs a profile with no iframe-injecting extensions.
 - **Browser/system pages** (`chrome://`, the Web Store, `view-source:`, other
   extensions, PDFs) can't be captured. Try a plain site like `https://example.com` to
   confirm the extension is working.
@@ -107,8 +118,9 @@ python3 icons/gen_icons.py
 
 ## Tech
 
-Manifest V3 · `chrome.debugger` (CDP) · `chrome.downloads` · `chrome.storage` ·
-JSZip 3.10 · pdf-lib 1.17.
+Manifest V3 · `chrome.debugger` (CDP) · `chrome.tabs.captureVisibleTab` ·
+`chrome.declarativeNetRequest` · `chrome.cookies` · `chrome.scripting` ·
+`chrome.webNavigation` · `chrome.downloads` · `chrome.storage` · JSZip 3.10 · pdf-lib 1.17.
 
 ## Author
 
