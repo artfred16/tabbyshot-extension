@@ -108,13 +108,23 @@ downloads where the blob URL and `chrome.downloads` share one context.
   confirm the extension is working.
 - Very tall pages are capped at 16384px (the canvas/screenshot ceiling).
 
-## Regenerating icons
+## Development
 
-Icons are produced by a small dependency-free script:
+No build step, no framework — Tabbyshot is plain MV3 + vanilla JavaScript, loaded
+unpacked. See **[GUIDELINES.md](GUIDELINES.md)** for code style, the manual test
+checklist, and how to add a viewport preset, and **[CLAUDE.md](CLAUDE.md)** for the
+architecture map and the project invariants (chiefly: nothing leaves the device).
 
-```bash
-python3 icons/gen_icons.py
-```
+Common tasks — each is also a Claude Code skill under `.claude/skills/`:
+
+| Task | Command | Output |
+| --- | --- | --- |
+| Package the Web Store zip | `./build.sh` | `dist/tabbyshot-v<version>.zip` |
+| Regenerate the icons (dependency-free) | `python3 icons/gen_icons.py` | `icons/icon*.png` |
+| Make 1280×800 listing tiles | put shots in `promo-src/`, then `python3 make-promo.py` | `dist/promo/*.png` |
+
+To cut a release: bump `version` in `manifest.json`, run `./build.sh`, tag `v<version>`,
+and `gh release create` with the zip (see the `cut-release` skill).
 
 ## Tech
 
