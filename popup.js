@@ -17,7 +17,7 @@ const DEFAULT_VIEWPORTS = [
   { name: "Desktop — QHD",           width: 2560, height: 1440, scale: 1,     mobile: false, enabled: false },
 ];
 
-const DEFAULT_OPTIONS = { fullPage: true, imageFormat: "png", quality: 85, format: "zip" };
+const DEFAULT_OPTIONS = { fullPage: true, imageFormat: "png", quality: 85, format: "zip", hideSelectors: "", hideCookies: true, hideFloating: true };
 
 const state = { viewports: [], options: { ...DEFAULT_OPTIONS } };
 let activeTab = null;
@@ -133,6 +133,18 @@ function wireUp() {
   fp.checked = !!state.options.fullPage;
   fp.addEventListener("change", () => { state.options.fullPage = fp.checked; save(); });
 
+  const hc = $("#hide-cookies");
+  hc.checked = state.options.hideCookies !== false;
+  hc.addEventListener("change", () => { state.options.hideCookies = hc.checked; save(); });
+
+  const hf = $("#hide-floating");
+  hf.checked = state.options.hideFloating !== false;
+  hf.addEventListener("change", () => { state.options.hideFloating = hf.checked; save(); });
+
+  const hide = $("#hide-selectors");
+  hide.value = state.options.hideSelectors || "";
+  hide.addEventListener("input", () => { state.options.hideSelectors = hide.value; save(); });
+
   $("#select-all").addEventListener("click", () => { state.viewports.forEach((v) => (v.enabled = true)); save(); renderViewports(); });
   $("#select-none").addEventListener("click", () => { state.viewports.forEach((v) => (v.enabled = false)); save(); renderViewports(); });
   $("#reset-defaults").addEventListener("click", () => { state.viewports = withIds(DEFAULT_VIEWPORTS); save(); renderViewports(); });
@@ -180,6 +192,7 @@ async function startCapture() {
   // refresh of a results tab doesn't start a new capture.
   const jobId = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
   const job = {
+    tabId: activeTab.id,
     url: activeTab.url,
     title: activeTab.title || "",
     viewports,
@@ -188,6 +201,9 @@ async function startCapture() {
       imageFormat: state.options.imageFormat,
       quality: state.options.quality,
       format: state.options.format,
+      hideSelectors: state.options.hideSelectors || "",
+      hideCookies: state.options.hideCookies !== false,
+      hideFloating: state.options.hideFloating !== false,
     },
     ts: Date.now(),
   };

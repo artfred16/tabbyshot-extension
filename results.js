@@ -11,7 +11,9 @@
 const state = { shots: [], format: "zip", host: "page" };
 const objectUrls = new Set();
 const pendingRevoke = new Map();
+let captureWindowId = null;
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const $ = (s) => document.querySelector(s);
 const uid = () => `s_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 
@@ -43,6 +45,225 @@ function b64ToBytes(b64) {
 }
 function makeUrl(blob) { const u = URL.createObjectURL(blob); objectUrls.add(u); return u; }
 
+/* ============================================================
+ * IFRAME CAPTURE ENGINE
+ * Renders the page in an iframe (at each viewport width), and screenshots the
+ * results tab (which is already active) with chrome.tabs.captureVisibleTab — so no
+ * extra window to resize/focus. Used when the debugger is blocked (e.g. LastPass).
+ * ============================================================ */
+const IFRAME_MAX_DIM = 16384;
+const IFRAME_TILE_MS = 600;
+
+function hostOf(url) { try { return new URL(url).host; } catch { return ""; } }
+function makeShot(vp, mime, base64, cssW, cssH) {
+  return {
+    vpName: vp.name, width: vp.width, height: vp.height,
+    cssWidth: Math.round(cssW), cssHeight: Math.round(cssH),
+    mobile: !!vp.mobile, scale: vp.scale || 1, mime, base64, truncated: false,
+  };
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.onerror = () => reject(new Error("read failed"));
+    r.readAsDataURL(blob);
+  });
+}
+function captureTab() {
+  return new Promise((resolve, reject) => {
+    const cb = (d) => { const e = chrome.runtime.lastError; if (e) reject(new Error(e.message)); else resolve(d); };
+    if (captureWindowId != null) chrome.tabs.captureVisibleTab(captureWindowId, { format: "png" }, cb);
+    else chrome.tabs.captureVisibleTab({ format: "png" }, cb);
+  });
+}
+async function captureTabRetry() {
+  let last;
+  for (let i = 0; i < 6; i++) {
+    try { return await captureTab(); }
+    catch (e) { last = e; if (/MAX_CAPTURE|quota/i.test(e.message || "")) { await sleep(700); continue; } throw e; }
+  }
+  throw last;
+}
+function loadFrame(frame, url) {
+  return new Promise((resolve) => {
+    const finish = () => { frame.removeEventListener("load", finish); clearTimeout(t); resolve(); };
+    const t = setTimeout(finish, 25000);
+    frame.addEventListener("load", finish, { once: true });
+    frame.src = url;
+  });
+}
+async function getFrameId(tabId, targetHost) {
+  // Retry: the frame may not be registered the instant onload fires. Match the DIRECT
+  // child of the top frame (parentFrameId === 0) on the target host.
+  for (let i = 0; i < 6; i++) {
+    try {
+      const frames = await chrome.webNavigation.getAllFrames({ tabId });
+      const f = (frames || []).find((fr) => fr.parentFrameId === 0 && fr.frameId !== 0 && fr.url && hostOf(fr.url) === targetHost);
+      if (f) return f.frameId;
+    } catch { /* retry */ }
+    await sleep(250);
+  }
+  return null;
+}
+async function frameEval(tabId, frameId, func, args) {
+  if (frameId == null) return null;
+  try {
+    const res = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args: args || [] });
+    return res && res[0] ? res[0].result : null;
+  } catch { return null; }
+}
+
+function coverProgress(pct, text) {
+  if (pct != null) $("#cover-bar").style.width = `${Math.round(pct)}%`;
+  if (text != null) $("#cover-text").textContent = text;
+}
+
+// Capture one viewport from the iframe (scroll-and-stitch for full page).
+// tileH = the iframe's element height (how much is captured per slice).
+// srcX/srcY = device-pixel offset of the iframe in the captured tab (it's centered
+// horizontally and sits below the header).
+async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH, srcX, srcY, onTile) {
+  const mime = options.imageFormat === "jpeg" ? "image/jpeg" : "image/png";
+  const quality = Math.min(100, Math.max(1, options.quality || 85)) / 100;
+
+  // Trigger lazy content, then measure full height and reset scroll.
+  const meta = await frameEval(tabId, frameId, async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    document.documentElement.style.scrollBehavior = "auto";
+    const h = () => Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight);
+    for (let y = 0; y < h(); y += window.innerHeight) { window.scrollTo(0, y); await sleep(30); }
+    window.scrollTo(0, 0);
+    await sleep(60);
+    return { sh: h(), iw: window.innerWidth };
+  });
+  const contentH = meta && meta.sh ? meta.sh : vp.height;
+  let fullH = options.fullPage ? contentH : vp.height;
+  let truncated = false;
+  const maxCss = Math.floor(IFRAME_MAX_DIM / (scale * dpr));
+  if (fullH > maxCss) { fullH = maxCss; truncated = true; }
+
+  const srcW = Math.round(vp.width * scale * dpr);   // on-screen iframe width in device px
+  const tileCss = tileH || vp.height;                 // scroll step (iframe element height)
+  const canvas = document.createElement("canvas");
+  canvas.width = srcW;
+  canvas.height = Math.round(fullH * scale * dpr);
+  const ctx = canvas.getContext("2d");
+
+  let y = 0, guard = 0;
+  const tiles = Math.max(1, Math.ceil(fullH / tileCss));
+  while (y < fullH && guard < 300) {
+    guard++;
+    const actualY = await frameEval(tabId, frameId, (yy) => { window.scrollTo(0, yy); return window.scrollY || window.pageYOffset || 0; }, [y]);
+    const ay = typeof actualY === "number" ? actualY : y;
+    await sleep(IFRAME_TILE_MS);
+    const bmp = await createImageBitmap(await (await fetch(await captureTabRetry())).blob());
+    const srcH = Math.round(Math.min(tileCss, fullH - ay) * scale * dpr);
+    ctx.drawImage(bmp, srcX, srcY, srcW, srcH, 0, Math.round(ay * scale * dpr), srcW, srcH);
+    bmp.close();
+    if (onTile) onTile(guard, tiles);
+    if (ay + tileCss >= fullH - 1) break;
+    y += tileCss;
+  }
+
+  const blob = await new Promise((res) => canvas.toBlob(res, mime, mime === "image/jpeg" ? quality : undefined));
+  if (!blob) throw new Error("Failed to encode the screenshot (the page may be too tall).");
+  const shot = makeShot(vp, mime, await blobToBase64(blob), vp.width, fullH);
+  shot.truncated = truncated;
+  return shot;
+}
+
+async function captureViaIframe(job) {
+  const me = await chrome.tabs.getCurrent();
+  const tabId = me.id;
+  captureWindowId = me.windowId;
+  const dpr = window.devicePixelRatio || 1;
+  const targetHost = hostOf(job.url);
+  const stage = $("#capture-stage");
+  const frame = $("#capture-frame");
+  const shots = [];
+  // Default cookie-banner selectors + the user's custom ones.
+  const hideParts = [];
+  if (job.options.hideCookies !== false && self.TABBYSHOT_COOKIE_HIDE) hideParts.push(self.TABBYSHOT_COOKIE_HIDE);
+  const userSel = (job.options.hideSelectors || "").trim();
+  if (userSel) hideParts.push(userSel);
+  const hideSel = hideParts.join(", ");
+  const N = job.viewports.length;
+  try {
+    await chrome.runtime.sendMessage({ type: "vs-iframe-on", url: job.url });
+    stage.hidden = false;
+    coverProgress(2, "Starting…");
+    // captureVisibleTab reads this window's active tab — make sure that's us.
+    try { if (!me.active) await chrome.tabs.update(tabId, { active: true }); } catch (e) {}
+
+    const stageW = stage.clientWidth || window.innerWidth;
+    const stageH = stage.clientHeight || window.innerHeight;
+    const headerH = ($("#capture-header").offsetHeight) || 64;   // iframe sits below this
+    const availH = stageH - headerH;
+    for (let i = 0; i < N; i++) {
+      const vp = job.viewports[i];
+      const scale = Math.min(1, stageW / vp.width);   // fit the viewport width into the stage
+      // Each slice is as tall as the area below the header → fewest captures. (The
+      // header stays permanently on top and is cropped out, so nothing flashes.)
+      const frameH = Math.max(120, Math.floor((availH - 8) / scale));
+      // Centre the (scaled) iframe horizontally; shift the crop's X offset to match.
+      const leftOffset = Math.max(0, Math.round((stageW - vp.width * scale) / 2));
+      const srcX = Math.round(leftOffset * dpr);
+      const srcY = Math.round(headerH * dpr);
+      const base = 4 + (i / N) * 92, span = (1 / N) * 92;
+      coverProgress(base, `Rendering ${vp.name}…`);
+      frame.style.left = leftOffset + "px";
+      frame.style.width = vp.width + "px";
+      frame.style.height = frameH + "px";
+      frame.style.transform = `scale(${scale})`;
+      frame.src = "about:blank";
+      await sleep(60);
+      await loadFrame(frame, job.url);
+      await sleep(900);
+      const frameId = await getFrameId(tabId, targetHost);
+      if (frameId == null) {
+        throw new Error(`Couldn't access the page inside the frame for ${vp.name}. The site may block being embedded, or the login cookie didn't carry over.`);
+      }
+      // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
+      // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
+      await frameEval(tabId, frameId, (sel, hideFloating) => {
+        const s = document.createElement("style");
+        let css = "::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}";
+        if (sel) css += `\n${sel}{display:none!important;}`;
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+        if (hideFloating) {
+          try {
+            const vh = window.innerHeight;
+            const all = document.body ? document.body.getElementsByTagName("*") : [];
+            for (let i = 0; i < all.length; i++) {
+              const el = all[i], pos = getComputedStyle(el).position;
+              if (pos === "fixed" || pos === "sticky") {
+                const r = el.getBoundingClientRect();
+                if (r.height && r.top > vh * 0.4) el.style.setProperty("display", "none", "important");
+              }
+            }
+          } catch (e) {}
+        }
+      }, [hideSel, job.options.hideFloating !== false]);
+      const onTile = (tile, tiles) => coverProgress(
+        base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
+        tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`
+      );
+      const shot = await captureIframeShot(tabId, frameId, vp, job.options, scale, dpr, frameH, srcX, srcY, onTile);
+      if (scale < 1) shot.cssWidth = vp.width; // logical width is correct; image is scaled to fit
+      shots.push(shot);
+    }
+    coverProgress(100, "Finishing…");
+    return shots;
+  } finally {
+    stage.hidden = true;
+    frame.src = "about:blank";
+    captureWindowId = null;
+    await chrome.runtime.sendMessage({ type: "vs-iframe-off" }).catch(() => {});
+  }
+}
+
 /* ---------- views ---------- */
 function show(which) {
   $("#capturing").hidden = which !== "capturing";
@@ -50,7 +271,7 @@ function show(which) {
   $("#results").hidden = which !== "results";
 }
 function setProgress(pct, text) {
-  $("#progress-bar").style.width = `${Math.round(pct)}%`;
+  if (pct != null) $("#progress-bar").style.width = `${Math.round(pct)}%`;
   if (text != null) $("#capture-status").textContent = text;
 }
 function showMessage(msg, kind) {
@@ -105,13 +326,23 @@ async function run() {
   try {
     const resp = await chrome.runtime.sendMessage({
       type: "vs-capture",
+      tabId: job.tabId,
       url: job.url,
       viewports: job.viewports,
       options: job.options,
     });
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || "Capture failed");
 
-    state.shots = resp.shots.map((s) => ({
+    // Either the service worker captured via the hidden debugger, or it tells us to
+    // capture here via an iframe (works with LastPass etc., reliable widths).
+    const rawShots = resp.useIframe
+      ? await Promise.race([
+          captureViaIframe(job),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Capture timed out — the page may not have loaded.")), 300000)),
+        ])
+      : resp.shots;
+
+    state.shots = rawShots.map((s) => ({
       ...s, id: uid(),
       filename: cleanName(`${s.vpName}_${s.width}x${s.height}`),
       include: true,
@@ -127,11 +358,13 @@ async function run() {
 }
 
 /* ---------- preview ---------- */
+let downloading = false;
 function includedShots() { return state.shots.filter((s) => s.include); }
 function updateInclCount() {
   const n = includedShots().length;
-  $("#incl-badge").textContent = String(n);
-  $("#download").disabled = n === 0;
+  const badge = $("#incl-badge");
+  if (badge) badge.textContent = String(n);
+  $("#download").disabled = downloading || n === 0;
 }
 
 function renderResults() {
@@ -171,7 +404,8 @@ function renderResults() {
     vp.className = "shot-vp";
     const clamped = s.cssWidth && Math.abs(s.cssWidth - s.width) > 2;
     vp.innerHTML = `<b>${s.vpName}</b> · ${s.width}×${s.height}` +
-      (clamped ? ` <span class="tag" title="Captured at the browser's minimum window width">≈${s.cssWidth}px actual</span>` : "");
+      (clamped ? ` <span class="tag" title="Captured at the browser's minimum window width">≈${s.cssWidth}px actual</span>` : "") +
+      (s.truncated ? ` <span class="tag" title="Page taller than 16384px — the bottom was cut off">truncated</span>` : "");
     const nameRow = document.createElement("div");
     nameRow.className = "shot-name-row";
     const nameInput = document.createElement("input");
@@ -212,16 +446,41 @@ async function buildZip(included, baseName) {
   const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
   return [{ url: makeUrl(blob), filename: `${baseName}.zip` }];
 }
+// Re-encode an image to JPEG bytes (keeps PDFs small — lossless PNG screenshots can be
+// 5–10× larger). Flattens any transparency onto white.
+async function toJpegBytes(base64, mime, quality) {
+  const blob = await (await fetch(`data:${mime};base64,${base64}`)).blob();
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = bmp.width; canvas.height = bmp.height;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close();
+  const out = await new Promise((r) => canvas.toBlob(r, "image/jpeg", quality));
+  if (!out) throw new Error("Failed to encode PDF image");
+  return new Uint8Array(await out.arrayBuffer());
+}
+
 async function buildPdf(included, baseName) {
   const { PDFDocument } = PDFLib;
   const doc = await PDFDocument.create();
   for (const s of included) {
-    const bytes = b64ToBytes(s.base64);
-    const img = s.mime === "image/jpeg" ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+    let img;
+    if (s.mime === "image/jpeg") {
+      img = await doc.embedJpg(b64ToBytes(s.base64));
+    } else {
+      // Embed whichever is smaller: re-encoded JPEG (photo-heavy pages) vs the original
+      // PNG (flat/text pages stay crisp). Big win for full-page screenshots.
+      const pngBytes = b64ToBytes(s.base64);
+      const jpegBytes = await toJpegBytes(s.base64, s.mime, 0.8);
+      img = jpegBytes.length < pngBytes.length ? await doc.embedJpg(jpegBytes) : await doc.embedPng(pngBytes);
+    }
     const page = doc.addPage([img.width, img.height]);
     page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
   }
-  const bytes = await doc.save();
+  const bytes = await doc.save({ useObjectStreams: true });
   return [{ url: makeUrl(new Blob([bytes], { type: "application/pdf" })), filename: `${baseName}.pdf` }];
 }
 
@@ -236,14 +495,17 @@ function triggerDownload(url, filename) {
 }
 
 async function startDownload() {
+  if (downloading) return;
   const included = includedShots();
   if (!included.length) return;
-  const btn = $("#download");
-  btn.disabled = true;
+
+  downloading = true;
+  const dlText = $("#dl-text"), spinner = $("#dl-spinner");
+  $("#download").disabled = true;
+  spinner.hidden = false;
+  dlText.textContent = state.format === "pdf" ? "Building PDF…" : state.format === "zip" ? "Zipping…" : "Preparing…";
   const status = $("#download-status");
-  status.hidden = false;
-  status.className = "status-text";
-  status.textContent = "Packaging…";
+  status.hidden = true;
 
   try {
     const baseName = `tabbyshot-${state.host}-${timestamp()}`;
@@ -252,15 +514,21 @@ async function startDownload() {
     else if (state.format === "pdf") files = await buildPdf(included, baseName);
     else files = await buildZip(included, baseName);
 
+    dlText.textContent = "Saving…";
     for (const f of files) await triggerDownload(f.url, f.filename);
 
     const label = state.format === "images" ? `${included.length} image${included.length === 1 ? "" : "s"}` : state.format.toUpperCase();
+    status.hidden = false;
     status.className = "status-text done";
     status.textContent = `Saved ${label} to your Downloads.`;
   } catch (err) {
+    status.hidden = false;
     status.className = "status-text error";
     status.textContent = err && err.message ? err.message : String(err);
   } finally {
+    downloading = false;
+    spinner.hidden = true;
+    dlText.textContent = "Download";
     updateInclCount();
   }
 }

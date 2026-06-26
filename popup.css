@@ -12,6 +12,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -122,6 +123,15 @@ main { padding: 12px 16px 16px; }
 .segmented input:checked + span:hover { background: var(--indigo); color: #fff; }
 
 input[type="range"] { width: 100%; accent-color: var(--indigo); margin: 0; }
+.opt-hint { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 500; }
+.opt-text {
+  width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px;
+  font-size: 12px; font-family: inherit;
+}
+.opt-text:focus { outline: none; border-color: var(--indigo); box-shadow: 0 0 0 2px var(--indigo-soft); }
+.adv { margin-top: 4px; }
+.adv-row { padding: 2px 0 10px; }
+.adv-last { margin-bottom: 0; }
 
 /* ---- buttons ---- */
 .btn {

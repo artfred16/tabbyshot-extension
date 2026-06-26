@@ -6,10 +6,14 @@
   "author": "artfred16",
   "homepage_url": "https://artfred16.github.io",
   "permissions": [
+    "cookies",
+    "debugger",
+    "declarativeNetRequest",
     "downloads",
     "scripting",
     "storage",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>"

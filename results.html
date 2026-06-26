@@ -44,7 +44,7 @@
             <label><input type="radio" name="format" value="pdf" /><span>PDF</span></label>
           </div>
           <button id="download" class="btn btn-primary" type="button">
-            Download <span id="incl-badge" class="badge">0</span>
+            <span id="dl-spinner" class="spinner" hidden></span><span id="dl-text">Download</span> <span id="incl-badge" class="badge">0</span>
           </button>
         </div>
       </div>
@@ -58,6 +58,22 @@
     Made by <a href="https://artfred16.github.io" target="_blank" rel="noopener noreferrer">artfred16</a>
   </footer>
 
+  <!-- Off-preview stage where the page is rendered in an iframe and captured. The
+       cover hides the rendering and shows a progress bar; it blinks off only for the
+       instant of each screenshot. -->
+  <div id="capture-stage" hidden>
+    <div id="capture-header">
+      <img src="icons/icon32.png" alt="" class="ch-logo" />
+      <div class="ch-info">
+        <strong class="ch-title">Capturing…</strong>
+        <span id="cover-text" class="ch-sub"></span>
+      </div>
+      <div class="ch-progress"><div id="cover-bar" class="ch-bar"></div></div>
+    </div>
+    <iframe id="capture-frame" referrerpolicy="no-referrer-when-downgrade" sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+  </div>
+
+  <script src="cookie-selectors.js"></script>
   <script src="lib/jszip.min.js"></script>
   <script src="lib/pdf-lib.min.js"></script>
   <script src="results.js"></script>

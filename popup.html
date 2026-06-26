@@ -84,6 +84,30 @@
         <span class="opt-label">JPEG quality <b id="quality-val">85</b></span>
         <input id="quality" type="range" min="10" max="100" step="5" value="85" />
       </div>
+
+      <details id="advanced-details" class="add-vp adv">
+        <summary>Advanced settings</summary>
+        <div class="add-form">
+          <label class="checkbox-row adv-row">
+            <input id="hide-cookies" type="checkbox" checked />
+            <span>
+              <strong>Auto-hide cookie banners</strong>
+              <small>Hide common cookie-consent popups (OneTrust, Cookiebot, …) before capture</small>
+            </span>
+          </label>
+          <label class="checkbox-row adv-row">
+            <input id="hide-floating" type="checkbox" checked />
+            <span>
+              <strong>Hide floating bottom bars</strong>
+              <small>Hide fixed/sticky bars pinned to the bottom (cookie bars, chat widgets)</small>
+            </span>
+          </label>
+          <div class="opt-group adv-last">
+            <span class="opt-label">Also hide <span class="opt-hint">CSS selectors</span></span>
+            <input id="hide-selectors" class="opt-text" type="text" placeholder="#cookie-banner, .chat-widget" />
+          </div>
+        </div>
+      </details>
     </section>
 
     <button id="capture" class="btn btn-primary" type="button">
