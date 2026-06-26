@@ -1,0 +1,9 @@
+# Keep GitHub's auto-generated "Source code" release archives lean:
+# omit dev/build tooling that isn't part of the shipped extension.
+# (Files stay in the repo; they're just excluded from `git archive` output.)
+build.sh           export-ignore
+make-promo.py      export-ignore
+promo-src/         export-ignore
+icons/gen_icons.py export-ignore
+.gitignore         export-ignore
+.gitattributes     export-ignore

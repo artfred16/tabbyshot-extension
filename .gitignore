@@ -16,3 +16,6 @@ dist/
 *.zip
 *.crx
 *.pem
+
+# Promo / listing assets (local source images, not part of the repo)
+promo-src/
