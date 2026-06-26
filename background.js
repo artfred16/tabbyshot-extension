@@ -3,22 +3,20 @@
 importScripts("cookie-selectors.js"); // sets self.TABBYSHOT_COOKIE_HIDE
 
 /*
- * Tabbyshot — background service worker (hybrid capture).
+ * Tabbyshot — background service worker.
  *
- * Two engines, auto-selected per page:
+ * Decides the capture engine per page and runs the hidden one:
  *   1. HIDDEN (preferred) — chrome.debugger in a background tab. Exact viewport
  *      emulation (true widths, device-scale, mobile), full page in one shot, no
  *      visible window. Used whenever the debugger can attach + emulate.
- *   2. WINDOW (fallback) — chrome.tabs.captureVisibleTab in a minimal popup window
- *      with window-resize + scroll-stitch. Used when another extension injects an
- *      iframe (LastPass, Grammarly, wallets, …) that blocks the debugger.
- *
- * runCapture tries the hidden engine first; if the debugger is blocked (detected on
- * the first emulation call), it transparently falls back to the window engine.
+ *   2. IFRAME (fallback) — when another extension injects an iframe (LastPass,
+ *      Grammarly, wallets, …) that blocks the debugger, runCapture returns
+ *      { useIframe: true } and the RESULTS PAGE captures via an in-page iframe
+ *      (it has the DOM + captureVisibleTab we need). This worker only sets up the
+ *      declarativeNetRequest rules (header strip + cookie injection) for it.
  */
 
 const SETTLE_MS = 300;
-const TILE_DELAY_MS = 600;   // between captureVisibleTab calls (~2/sec quota)
 const MAX_DIM = 16384;
 const PROTOCOL_VERSION = "1.3";
 
@@ -80,20 +78,6 @@ async function iframeRulesOff() {
 }
 
 /* ---------- promisified chrome APIs ---------- */
-function createWindow(props) {
-  return new Promise((resolve, reject) => chrome.windows.create(props, (w) => {
-    const e = chrome.runtime.lastError; if (e) reject(new Error(e.message)); else resolve(w);
-  }));
-}
-function updateWindow(id, props) {
-  return new Promise((resolve) => chrome.windows.update(id, props, () => { void chrome.runtime.lastError; resolve(); }));
-}
-function removeWindow(id) {
-  return new Promise((resolve) => chrome.windows.remove(id, () => { void chrome.runtime.lastError; resolve(); }));
-}
-function getLastFocused() {
-  return new Promise((resolve) => chrome.windows.getLastFocused({}, (w) => { void chrome.runtime.lastError; resolve(w || null); }));
-}
 function createTab(props) {
   return new Promise((resolve, reject) => chrome.tabs.create(props, (t) => {
     const e = chrome.runtime.lastError; if (e) reject(new Error(e.message)); else resolve(t);
@@ -102,35 +86,6 @@ function createTab(props) {
 function removeTab(id) {
   return new Promise((resolve) => chrome.tabs.remove(id, () => { void chrome.runtime.lastError; resolve(); }));
 }
-function captureVisible(windowId, opts, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const to = setTimeout(() => { if (!settled) { settled = true; reject(new Error("captureVisibleTab timed out")); } }, timeoutMs || 12000);
-    chrome.tabs.captureVisibleTab(windowId, opts, (d) => {
-      if (settled) return;
-      settled = true; clearTimeout(to);
-      const e = chrome.runtime.lastError; if (e) reject(new Error(e.message)); else resolve(d);
-    });
-  });
-}
-async function captureVisibleRetry(windowId, opts) {
-  let lastErr;
-  for (let i = 0; i < 6; i++) {
-    try { return await captureVisible(windowId, opts); }
-    catch (e) { lastErr = e; if (/MAX_CAPTURE|quota/i.test(e.message || "")) { await sleep(700); continue; } throw e; }
-  }
-  throw lastErr;
-}
-function exec(tabId, func, args) {
-  return new Promise((resolve) => {
-    try {
-      chrome.scripting.executeScript({ target: { tabId }, func, args: args || [] }, (res) => {
-        void chrome.runtime.lastError; resolve(res && res[0] ? res[0].result : null);
-      });
-    } catch (e) { resolve(null); }
-  });
-}
-
 /* ---------- debugger helpers ---------- */
 function attach(target) {
   return new Promise((resolve, reject) => chrome.debugger.attach(target, PROTOCOL_VERSION, () => {
@@ -181,19 +136,7 @@ function treeHasForeignExtension(node) {
   return walk(node);
 }
 
-/* ---------- load waiters ---------- */
-function waitTabLoad(tabId, timeoutMs) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(onUpd); resolve(); };
-    const onUpd = (id, info) => { if (id === tabId && info.status === "complete") finish(); };
-    chrome.tabs.get(tabId, (t) => {
-      if (chrome.runtime.lastError || (t && t.status === "complete")) return finish();
-      chrome.tabs.onUpdated.addListener(onUpd);
-      setTimeout(finish, timeoutMs);
-    });
-  });
-}
+/* ---------- load waiter ---------- */
 function waitDebuggerLoad(tabId, timeoutMs) {
   return new Promise((resolve) => {
     let done = false;
@@ -213,20 +156,6 @@ function waitDebuggerLoad(tabId, timeoutMs) {
   });
 }
 
-/* ---------- in-page helpers (window engine) ---------- */
-function pageMetrics() {
-  const d = document.documentElement, b = document.body;
-  return {
-    innerWidth: window.innerWidth, innerHeight: window.innerHeight,
-    outerWidth: window.outerWidth, outerHeight: window.outerHeight,
-    screenW: screen.availWidth, screenH: screen.availHeight,
-    scrollHeight: Math.max(d ? d.scrollHeight : 0, b ? b.scrollHeight : 0, d ? d.offsetHeight : 0),
-    dpr: window.devicePixelRatio || 1,
-  };
-}
-function scrollToY(y) { window.scrollTo(0, y); document.documentElement.style.scrollBehavior = "auto"; return { y: window.scrollY || window.pageYOffset || 0 }; }
-function fireResize() { window.dispatchEvent(new Event("resize")); return window.innerWidth; }
-
 // Scroll through the page (debugger engine) to trigger lazy content before a full shot.
 const LAZY_SCROLL = `(async()=>{const s=ms=>new Promise(r=>setTimeout(r,ms));const h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);const step=Math.max(window.innerHeight*0.9,200);for(let y=0;y<h;y+=step){window.scrollTo(0,y);await s(40);}window.scrollTo(0,0);await s(60);return true;})()`;
 
@@ -238,12 +167,6 @@ function dataUrlToBlob(dataUrl) {
   const arr = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return new Blob([arr], { type: mime });
-}
-async function blobToBase64(blob) {
-  const buf = new Uint8Array(await blob.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-  return btoa(bin);
 }
 function makeShot(vp, mime, base64, cssW, cssH, truncated) {
   return {
@@ -378,101 +301,6 @@ async function captureHidden(url, viewports, options) {
   } finally {
     if (attached) { await cmd(target, "Emulation.clearDeviceMetricsOverride").catch(() => {}); await detach(target); }
     await removeTab(tab.id);
-  }
-}
-
-/* ===================================================================
- * ENGINE 2 — WINDOW (captureVisibleTab + resize + scroll-stitch)
- * =================================================================== */
-async function captureViewportWindow(winId, tabId, vp, options, sendP) {
-  const isJpeg = options.imageFormat === "jpeg";
-  const mime = isJpeg ? "image/jpeg" : "image/png";
-  const quality = Math.min(100, Math.max(1, options.quality || 85));
-  const capOpts = isJpeg ? { format: "jpeg", quality } : { format: "png" };
-
-  const m = await exec(tabId, pageMetrics) || { innerWidth: vp.width, innerHeight: vp.height, scrollHeight: vp.height, dpr: 1 };
-  const dpr = m.dpr || 1, vw = m.innerWidth, vh = m.innerHeight;
-
-  if (!options.fullPage) {
-    await sleep(TILE_DELAY_MS);
-    const dataUrl = await captureVisibleRetry(winId, capOpts);
-    return makeShot(vp, mime, dataUrl.slice(dataUrl.indexOf(",") + 1), vw, vh);
-  }
-
-  const fullH = Math.min(m.scrollHeight, Math.floor(MAX_DIM / dpr));
-  const truncated = m.scrollHeight > Math.floor(MAX_DIM / dpr);
-  const canvas = new OffscreenCanvas(Math.round(vw * dpr), Math.round(fullH * dpr));
-  const ctx = canvas.getContext("2d");
-  const tiles = Math.max(1, Math.ceil(fullH / vh));
-  let y = 0, guard = 0;
-  while (y < fullH && guard < 250) {
-    guard++;
-    const s = await exec(tabId, scrollToY, [y]);
-    const actualY = s ? s.y : y;
-    await sleep(TILE_DELAY_MS);
-    const dataUrl = await captureVisibleRetry(winId, capOpts);
-    const bmp = await createImageBitmap(dataUrlToBlob(dataUrl));
-    try { ctx.drawImage(bmp, 0, Math.round(actualY * dpr)); } finally { bmp.close(); }
-    if (sendP) sendP(Math.min(guard, tiles), tiles);
-    if (actualY + vh >= fullH - 1) break;
-    y += vh;
-  }
-  await exec(tabId, scrollToY, [0]);
-  const outBlob = await canvas.convertToBlob(isJpeg ? { type: "image/jpeg", quality: quality / 100 } : { type: "image/png" });
-  return makeShot(vp, mime, await blobToBase64(outBlob), vw, fullH, truncated);
-}
-
-// chrome.windows.update can't reliably resize a window on some platforms (notably
-// macOS — it silently ignores width/height changes). Window *creation* sizes reliably,
-// so we open a fresh window per viewport at the target width instead of resizing one.
-// Each window is a real top-level navigation, so logged-in pages stay logged in.
-async function captureOneWindow(url, vp, options, sendP, chromeW, focused) {
-  const winH = options.fullPage ? 4000 : Math.round(vp.height) + 140;
-  const win = await createWindow({
-    url, type: "normal", focused, state: "normal",
-    width: Math.round(vp.width) + chromeW, height: winH,
-  });
-  const tabId = win.tabs[0].id;
-  try {
-    await waitTabLoad(tabId, 25000);
-    await sleep(600);
-    const m = await exec(tabId, pageMetrics);
-    let nextChromeW = chromeW;
-    if (m && m.innerWidth) {
-      nextChromeW = Math.max(0, (m.outerWidth || 0) - m.innerWidth) || chromeW;
-      console.log(`[Tabbyshot] ${vp.name}: target ${vp.width}px -> inner ${m.innerWidth}px (screen ${m.screenW}) focused=${focused}`);
-    }
-    await exec(tabId, fireResize);
-    // captureVisibleTab needs this window frontmost; some setups don't honour
-    // focused:true at create, so force focus again right before capturing.
-    await updateWindow(win.id, { focused: true, state: "normal" });
-    await sleep(SETTLE_MS);
-    const shot = await captureViewportWindow(win.id, tabId, vp, options, sendP);
-    return { shot, chromeW: nextChromeW };
-  } finally {
-    await removeWindow(win.id);
-  }
-}
-
-async function captureWindow(url, viewports, options) {
-  const total = viewports.length;
-  const prevWin = await getLastFocused();
-  let chromeW = 8;   // horizontal window chrome, refined after the first window
-  const shots = [];
-  try {
-    for (let i = 0; i < total; i++) {
-      const vp = viewports[i];
-      const sendP = (tile, tiles) => progress(i, total, vp.name, tile, tiles);
-      progress(i, total, `Opening ${vp.name}…`);
-      // The window must be active/focused — captureVisibleTab can't read a hidden
-      // window (it hangs or fails "image readback failed").
-      const res = await captureOneWindow(url, vp, options, sendP, chromeW, true);
-      chromeW = res.chromeW;
-      shots.push(res.shot);
-    }
-    return shots;
-  } finally {
-    if (prevWin && prevWin.id != null) await updateWindow(prevWin.id, { focused: true });
   }
 }
 
