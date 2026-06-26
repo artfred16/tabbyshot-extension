@@ -12,6 +12,7 @@ Thumbs.db
 .cache/
 
 # Packaged builds
+dist/
 *.zip
 *.crx
 *.pem
