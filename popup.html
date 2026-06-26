@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="popup.css" />
+  <title>Tabbyshot</title>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" class="brand-logo" />
+      <div>
+        <h1>Tabbyshot</h1>
+        <p class="tagline" id="page-host">Capture this page across viewports</p>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Viewports</h2>
+        <div class="panel-head-actions">
+          <button id="select-all" class="link-btn" type="button">All</button>
+          <span class="sep">·</span>
+          <button id="select-none" class="link-btn" type="button">None</button>
+        </div>
+      </div>
+      <ul id="viewport-list" class="vp-list"></ul>
+
+      <details id="add-details" class="add-vp">
+        <summary>+ Add custom viewport</summary>
+        <form id="add-form" class="add-form">
+          <div class="field field-name">
+            <label for="vp-name">Name</label>
+            <input id="vp-name" type="text" placeholder="e.g. Galaxy S20" maxlength="40" required />
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="vp-width">Width</label>
+              <input id="vp-width" type="number" min="50" max="10000" placeholder="375" required />
+            </div>
+            <div class="field">
+              <label for="vp-height">Height</label>
+              <input id="vp-height" type="number" min="50" max="10000" placeholder="667" required />
+            </div>
+            <div class="field field-scale">
+              <label for="vp-scale">Scale</label>
+              <input id="vp-scale" type="number" min="1" max="5" step="0.25" value="1" />
+            </div>
+          </div>
+          <label class="checkbox-inline">
+            <input id="vp-mobile" type="checkbox" />
+            <span>Mobile (touch + device UA)</span>
+          </label>
+          <div class="add-actions">
+            <button type="submit" class="btn btn-secondary">Add viewport</button>
+            <button id="reset-defaults" type="button" class="link-btn danger">Reset to defaults</button>
+          </div>
+        </form>
+      </details>
+    </section>
+
+    <section class="panel">
+      <h2>Capture options</h2>
+      <label class="checkbox-row">
+        <input id="full-page" type="checkbox" checked />
+        <span>
+          <strong>Full page</strong>
+          <small>Capture the entire scroll height, not just the visible area</small>
+        </span>
+      </label>
+
+      <div class="opt-group">
+        <span class="opt-label">Image format</span>
+        <div class="segmented" id="imgformat-seg">
+          <label><input type="radio" name="imgformat" value="png" checked /><span>PNG</span></label>
+          <label><input type="radio" name="imgformat" value="jpeg" /><span>JPEG</span></label>
+        </div>
+      </div>
+
+      <div class="opt-group" id="quality-group" hidden>
+        <span class="opt-label">JPEG quality <b id="quality-val">85</b></span>
+        <input id="quality" type="range" min="10" max="100" step="5" value="85" />
+      </div>
+    </section>
+
+    <button id="capture" class="btn btn-primary" type="button">
+      <span class="btn-label">Capture <span id="count-badge" class="badge">0</span> viewports</span>
+    </button>
+
+    <p id="status" class="status-text" hidden></p>
+
+    <footer class="app-footer">
+      Made by <a href="https://artfred16.github.io" target="_blank" rel="noopener noreferrer">artfred16</a>
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

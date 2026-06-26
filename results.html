@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="results.css" />
+  <title>Tabbyshot — Results</title>
+</head>
+<body>
+  <header class="app-header">
+    <div class="wrap brand">
+      <img src="icons/icon32.png" alt="" class="brand-logo" />
+      <div>
+        <h1>Tabbyshot</h1>
+        <p class="tagline" id="page-host">Results</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- capture progress -->
+    <section id="capturing" class="state">
+      <div class="progress"><div id="progress-bar" class="progress-bar"></div></div>
+      <p id="capture-status" class="status-text">Starting capture…</p>
+    </section>
+
+    <!-- error -->
+    <section id="error-state" class="state" hidden>
+      <p id="error-text" class="status-text error"></p>
+      <button id="retry-btn" class="btn btn-secondary" type="button">Close tab</button>
+    </section>
+
+    <!-- results / preview -->
+    <section id="results" class="state" hidden>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <h2 id="results-title">Captured shots</h2>
+          <button id="incl-all" class="link-btn" type="button">Select all</button>
+        </div>
+        <div class="toolbar-right">
+          <div class="segmented" id="format-seg" role="radiogroup" aria-label="Export format">
+            <label><input type="radio" name="format" value="images" /><span>Images</span></label>
+            <label><input type="radio" name="format" value="zip" checked /><span>ZIP</span></label>
+            <label><input type="radio" name="format" value="pdf" /><span>PDF</span></label>
+          </div>
+          <button id="download" class="btn btn-primary" type="button">
+            Download <span id="incl-badge" class="badge">0</span>
+          </button>
+        </div>
+      </div>
+
+      <p id="download-status" class="status-text" hidden></p>
+      <ul id="preview-list" class="shot-grid"></ul>
+    </section>
+  </main>
+
+  <footer class="app-footer wrap">
+    Made by <a href="https://artfred16.github.io" target="_blank" rel="noopener noreferrer">artfred16</a>
+  </footer>
+
+  <script src="lib/jszip.min.js"></script>
+  <script src="lib/pdf-lib.min.js"></script>
+  <script src="results.js"></script>
+</body>
+</html>

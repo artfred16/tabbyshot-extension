@@ -1,0 +1,17 @@
+# macOS / OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Logs / temp
+*.log
+.cache/
+
+# Packaged builds
+*.zip
+*.crx
+*.pem
