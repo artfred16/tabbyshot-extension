@@ -44,10 +44,38 @@ async function markHostBlocked(url) {
   } catch { /* ignore */ }
 }
 
-/* ---------- iframe-engine support: strip framing headers + inject session cookie ---------- */
+/* ---------- iframe-engine support: strip framing headers + inject session cookies ---------- */
 const DNR_HEADER_RULE = 9101, DNR_COOKIE_RULE = 9102;
+
+// A small public-suffix guard so we never inject cookies across an entire shared suffix
+// (e.g. all of *.co.uk). Extend as needed; correctness degrades gracefully (we just stay
+// scoped to the page host).
+const PUBLIC_SUFFIXES = new Set([
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "co.jp", "com.au", "net.au", "org.au", "co.nz",
+  "com.br", "co.in", "co.za", "com.mx", "com.sg", "com.hk", "com.tr", "co.kr",
+]);
+// The page host's parent, when it's safe to use (covers a sibling API host like
+// app.example.com → api.example.com). null for 2-label hosts or public suffixes.
+function parentDomain(host) {
+  const parts = (host || "").split(".");
+  if (parts.length < 3) return null;
+  const parent = parts.slice(1).join(".");
+  if (parent.split(".").length < 2 || PUBLIC_SUFFIXES.has(parent)) return null;
+  return parent;
+}
+// The domain family whose cookies we re-inject for a capture: the page host (covers its
+// subdomains) plus its safe parent (covers same-company API hosts) — no per-site config.
+function cookieDomainsFor(host) {
+  const out = host ? [host] : [];
+  const p = parentDomain(host);
+  if (p) out.push(p);
+  return out;
+}
+
 async function iframeRulesOn(url) {
   const host = hostOf(url);
+  if (!host) { await iframeRulesOff(); return; }
+  const domains = cookieDomainsFor(host);
   const rules = [{
     id: DNR_HEADER_RULE, priority: 1,
     action: { type: "modifyHeaders", responseHeaders: [
@@ -56,18 +84,24 @@ async function iframeRulesOn(url) {
       { header: "content-security-policy", operation: "remove" },
       { header: "content-security-policy-report-only", operation: "remove" },
     ] },
-    condition: { urlFilter: `||${host}`, resourceTypes: ["sub_frame"] },
+    condition: { requestDomains: [host], resourceTypes: ["sub_frame"] },
   }];
-  // Re-inject the session cookie the browser withholds from a cross-site iframe so
-  // logged-in pages render logged-in.
+  // Re-inject the user's session cookies the browser withholds from a cross-site iframe,
+  // across the page's domain family, so logged-in pages — including a separate same-family
+  // API host the SPA calls — authenticate. All local; nothing is sent anywhere.
   try {
-    const cookies = await chrome.cookies.getAll({ url });
-    const cookieStr = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const seen = new Set(); const pairs = [];
+    for (const d of domains) {
+      let cks = [];
+      try { cks = await chrome.cookies.getAll({ domain: d }); } catch (e) { /* per-domain */ }
+      for (const c of cks) { if (!seen.has(c.name)) { seen.add(c.name); pairs.push(`${c.name}=${c.value}`); } }
+    }
+    const cookieStr = pairs.join("; ");
     if (cookieStr) {
       rules.push({
         id: DNR_COOKIE_RULE, priority: 1,
         action: { type: "modifyHeaders", requestHeaders: [{ header: "cookie", operation: "set", value: cookieStr }] },
-        condition: { urlFilter: `||${host}`, resourceTypes: ["sub_frame", "xmlhttprequest", "script", "stylesheet", "image", "font", "media", "other"] },
+        condition: { requestDomains: domains, resourceTypes: ["sub_frame", "xmlhttprequest", "script", "stylesheet", "image", "font", "media", "other"] },
       });
     }
   } catch (e) { /* no cookies / permission */ }
@@ -159,6 +193,12 @@ function waitDebuggerLoad(tabId, timeoutMs) {
 // Scroll through the page (debugger engine) to trigger lazy content before a full shot.
 const LAZY_SCROLL = `(async()=>{const s=ms=>new Promise(r=>setTimeout(r,ms));const h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);const step=Math.max(window.innerHeight*0.9,200);for(let y=0;y<h;y+=step){window.scrollTo(0,y);await s(40);}window.scrollTo(0,0);await s(60);return true;})()`;
 
+const RENDER_WAIT_MS = 8000;
+// Wait for client-rendered (SPA) content to paint and settle before capturing, so we
+// don't screenshot a blank white shell. Resolves once the DOM size/content stop changing
+// (or after RENDER_WAIT_MS). Mirrors frameWaitRender() in results.js.
+const RENDER_WAIT = `(async()=>{const M=${RENDER_WAIT_MS},t0=Date.now(),s=ms=>new Promise(r=>setTimeout(r,ms)),raf=()=>new Promise(r=>requestAnimationFrame(()=>r()));const score=()=>{const b=document.body;if(!b)return[0,0];const h=Math.max(b.scrollHeight,document.documentElement.scrollHeight);const tx=(b.innerText||'').replace(/\\s+/g,'').length;const n=b.getElementsByTagName('*').length;const m=b.querySelectorAll('img,svg,canvas,video,picture').length;return[tx+n*2+m*5,h];};while(document.readyState!=='complete'&&Date.now()-t0<M)await s(50);try{if(document.fonts&&document.fonts.ready)await Promise.race([document.fonts.ready,s(1500)]);}catch(e){}let p=-1,ph=-1,st=0;while(Date.now()-t0<M){await raf();await raf();const[sc,h]=score();if(sc>0&&sc===p&&h===ph){if(++st>=2)break;}else st=0;p=sc;ph=h;await s(150);}await raf();await s(80);return true;})()`;
+
 /* ---------- image helpers ---------- */
 function dataUrlToBlob(dataUrl) {
   const comma = dataUrl.indexOf(",");
@@ -196,8 +236,19 @@ async function looksBlank(base64, mime) {
   } catch { return false; }
 }
 
+/* ---------- on-tab progress overlay for the debug engine ----------
+ * The debug capture tab is visible, so we draw a small progress header on it and hide it
+ * the instant before each Page.captureScreenshot so it never appears in a shot. */
+const PROG_ID = "__tabbyshot_prog";
+const overlayInit = `(()=>{try{var d=document;if(d.getElementById('${PROG_ID}'))return;var o=d.createElement('div');o.id='${PROG_ID}';o.style.cssText='position:fixed;top:0;left:0;right:0;z-index:2147483647;height:46px;display:flex;align-items:center;gap:10px;padding:0 16px;background:linear-gradient(135deg,#4F46E5,#3730A3);color:#fff;font:600 13px/1.2 system-ui,-apple-system,sans-serif;box-shadow:0 1px 6px rgba(0,0,0,.25)';o.innerHTML='<strong>Tabbyshot</strong><span id="${PROG_ID}_t" style="white-space:nowrap;opacity:.9">Capturing\\u2026</span><span style="flex:1;height:6px;background:rgba(255,255,255,.25);border-radius:3px;overflow:hidden"><span id="${PROG_ID}_b" style="display:block;height:100%;width:0;background:#fff;transition:width .2s"></span></span>';(d.body||d.documentElement).appendChild(o);}catch(e){}})()`;
+const OVERLAY_HIDE = `(()=>{try{var o=document.getElementById('${PROG_ID}');if(o)o.style.visibility='hidden';}catch(e){}})()`;
+const OVERLAY_SHOW = `(()=>{try{var o=document.getElementById('${PROG_ID}');if(o)o.style.visibility='visible';}catch(e){}})()`;
+function overlaySetExpr(pct, label) {
+  return `(()=>{try{var t=document.getElementById('${PROG_ID}_t'),b=document.getElementById('${PROG_ID}_b');if(t)t.textContent=${JSON.stringify(String(label || ""))};if(b)b.style.width='${Math.round(pct)}%';}catch(e){}})()`;
+}
+
 /* ===================================================================
- * ENGINE 1 — HIDDEN (chrome.debugger, background tab)
+ * ENGINE 1 — DEBUG (chrome.debugger, visible capture tab)
  * =================================================================== */
 async function captureViewportDebugger(target, vp, options) {
   const isJpeg = options.imageFormat === "jpeg";
@@ -229,7 +280,10 @@ async function captureViewportDebugger(target, vp, options) {
 
   const params = { format: isJpeg ? "jpeg" : "png", captureBeyondViewport: true, fromSurface: true, clip };
   if (isJpeg) params.quality = Math.min(100, Math.max(1, options.quality || 85));
+  // Hide the progress header for just the screenshot, then restore it.
+  await cmd(target, "Runtime.evaluate", { expression: OVERLAY_HIDE }).catch(() => {});
   const shot = await cmd(target, "Page.captureScreenshot", params);
+  await cmd(target, "Runtime.evaluate", { expression: OVERLAY_SHOW }).catch(() => {});
   const mime = isJpeg ? "image/jpeg" : "image/png";
   return makeShot(vp, mime, shot.data, vp.width, clip.height, truncated);
 }
@@ -237,7 +291,10 @@ async function captureViewportDebugger(target, vp, options) {
 // Returns shots, or throws an Error with `.fallback = true` if the debugger can't be
 // used here (attach refused, or emulation blocked by an injected extension iframe).
 async function captureHidden(url, viewports, options) {
-  const tab = await createTab({ url: "about:blank", active: false });
+  // active:true — a background/inactive tab paints blank, so the capture tab must be
+  // visible to render. It shows a progress header and is closed when the capture ends
+  // (focus returns to the results tab).
+  const tab = await createTab({ url: "about:blank", active: true });
   const target = { tabId: tab.id };
   let attached = false;
   try {
@@ -257,6 +314,9 @@ async function captureHidden(url, viewports, options) {
       err.fallback = true;
       throw err;
     }
+
+    // Wait for client-rendered (SPA) content to paint before screenshotting a blank shell.
+    await cmd(target, "Runtime.evaluate", { expression: RENDER_WAIT, awaitPromise: true, returnByValue: true }, RENDER_WAIT_MS + 2000).catch(() => {});
 
     // Hide cookie banners (defaults) + user selectors + bottom-anchored floating bars.
     const hideParts = [];
@@ -280,6 +340,9 @@ async function captureHidden(url, viewports, options) {
     for (let i = 0; i < total; i++) {
       const vp = viewports[i];
       progress(i, total, vp.name);
+      // Update the on-tab progress header (re-inject is idempotent in case the page nuked it).
+      await cmd(target, "Runtime.evaluate", { expression: overlayInit }).catch(() => {});
+      await cmd(target, "Runtime.evaluate", { expression: overlaySetExpr(Math.round(((i + 1) / total) * 100), `${vp.name} · ${i + 1}/${total}`) }).catch(() => {});
       let shot;
       try {
         shot = await captureViewportDebugger(target, vp, options);

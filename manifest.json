@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tabbyshot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Capture screenshots of any page across multiple device viewports and export them as separate images, a ZIP, or a single PDF.",
   "author": "artfred16",
   "homepage_url": "https://artfred16.github.io",

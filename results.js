@@ -114,9 +114,84 @@ async function frameEval(tabId, frameId, func, args) {
   } catch { return null; }
 }
 
+const DEBUG = false; // flip to true for verbose capture logging in the results-page console
+function dbg(...a) { if (DEBUG) { try { console.log("[tabbyshot]", ...a); } catch (e) {} } }
+// Probe the iframe's current document so we can see WHY a shot is blank (logged out, not
+// yet rendered, redirected to login, …). Returns null if the frame isn't reachable.
+async function probeFrame(tabId, frameId) {
+  return await frameEval(tabId, frameId, () => {
+    const b = document.body;
+    return {
+      href: location.href,
+      title: document.title,
+      ready: document.readyState,
+      textLen: b ? (b.innerText || "").trim().length : -1,
+      nodes: b ? b.getElementsByTagName("*").length : -1,
+      scrollH: b ? Math.max(b.scrollHeight, document.documentElement.scrollHeight) : -1,
+      bodyBg: b ? getComputedStyle(b).backgroundColor : "",
+      htmlHead: (document.documentElement.outerHTML || "").replace(/\s+/g, " ").slice(0, 300),
+    };
+  }, []);
+}
+
+// Read the user's client-side session (localStorage/sessionStorage) from their real,
+// authenticated tab — run via chrome.scripting in that tab.
+function readAuthState() {
+  const dump = (s) => { const o = {}; try { for (let i = 0; i < s.length; i++) { const k = s.key(i); o[k] = s.getItem(k); } } catch (e) {} return o; };
+  return { local: dump(window.localStorage), session: dump(window.sessionStorage) };
+}
+// Write that session into the capture iframe before the app boots, so SPAs that auth from
+// a localStorage token or a client-read cookie (e.g. XSRF-TOKEN) see themselves logged in.
+function injectAuthState(local, session, cookies) {
+  try { for (const k in local) localStorage.setItem(k, local[k]); } catch (e) {}
+  try { for (const k in session) sessionStorage.setItem(k, session[k]); } catch (e) {}
+  try { for (const c of cookies) document.cookie = `${c.name}=${c.value}; path=/`; } catch (e) {}
+}
+
+const RENDER_WAIT_MS = 8000;
+// Injected into the capture frame: resolve once client-rendered (SPA) content has
+// painted and stopped changing (or after maxMs), so we don't screenshot a blank shell.
+// Mirrors RENDER_WAIT in background.js.
+async function frameWaitRender(maxMs) {
+  const t0 = Date.now();
+  const s = (ms) => new Promise((r) => setTimeout(r, ms));
+  const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const score = () => {
+    const b = document.body;
+    if (!b) return [0, 0];
+    const h = Math.max(b.scrollHeight, document.documentElement.scrollHeight);
+    const tx = (b.innerText || "").replace(/\s+/g, "").length;
+    const n = b.getElementsByTagName("*").length;
+    const m = b.querySelectorAll("img,svg,canvas,video,picture").length;
+    return [tx + n * 2 + m * 5, h];
+  };
+  while (document.readyState !== "complete" && Date.now() - t0 < maxMs) await s(50);
+  try { if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, s(1500)]); } catch (e) {}
+  let p = -1, ph = -1, st = 0;
+  while (Date.now() - t0 < maxMs) {
+    await raf(); await raf();
+    const [sc, h] = score();
+    if (sc > 0 && sc === p && h === ph) { if (++st >= 2) break; } else st = 0;
+    p = sc; ph = h;
+    await s(150);
+  }
+  await raf(); await s(80);
+  const fin = score();
+  return { score: fin[0], h: fin[1], ms: Date.now() - t0, ready: document.readyState };
+}
+
 function coverProgress(pct, text) {
   if (pct != null) $("#cover-bar").style.width = `${Math.round(pct)}%`;
   if (text != null) $("#cover-text").textContent = text;
+}
+
+// Loading overlay over the iframe region — shown while the next viewport loads/renders,
+// hidden just before each screenshot so it's never captured.
+function captureLoading(show, text) {
+  const el = $("#capture-loading");
+  if (!el) return;
+  if (text != null) $("#cl-text").textContent = text;
+  el.hidden = !show;
 }
 
 // Capture one viewport from the iframe (scroll-and-stitch for full page).
@@ -182,6 +257,24 @@ async function captureViaIframe(job) {
   const stage = $("#capture-stage");
   const frame = $("#capture-frame");
   const shots = [];
+
+  // Mirror the user's OWN session into the capture frame so logged-in SPAs render
+  // logged-in — fully generic (no per-site config), all on this device. localStorage /
+  // sessionStorage cover token auth; readable cookies cover client-side CSRF/XSRF reads;
+  // httpOnly session cookies are handled on the request side by declarativeNetRequest.
+  let authState = { local: {}, session: {} }, readableCookies = [];
+  try {
+    if (job.tabId != null) {
+      const r = await chrome.scripting.executeScript({ target: { tabId: job.tabId }, func: readAuthState });
+      if (r && r[0] && r[0].result) authState = r[0].result;
+    }
+  } catch (e) { /* tab gone / not scriptable */ }
+  try {
+    readableCookies = (await chrome.cookies.getAll({ url: job.url })).filter((c) => !c.httpOnly).map((c) => ({ name: c.name, value: c.value }));
+  } catch (e) { /* no cookies / permission */ }
+  const hasAuth = Object.keys(authState.local).length > 0 || Object.keys(authState.session).length > 0 || readableCookies.length > 0;
+  let primed = false;
+  dbg("auth", { hasAuth, localKeys: Object.keys(authState.local).length, sessionKeys: Object.keys(authState.session).length, readableCookies: readableCookies.length, host: targetHost, url: job.url });
   // Default cookie-banner selectors + the user's custom ones.
   const hideParts = [];
   if (job.options.hideCookies !== false && self.TABBYSHOT_COOKIE_HIDE) hideParts.push(self.TABBYSHOT_COOKIE_HIDE);
@@ -216,14 +309,33 @@ async function captureViaIframe(job) {
       frame.style.width = vp.width + "px";
       frame.style.height = frameH + "px";
       frame.style.transform = `scale(${scale})`;
+      captureLoading(true, `Loading ${vp.name}…`);
       frame.src = "about:blank";
       await sleep(60);
       await loadFrame(frame, job.url);
-      await sleep(900);
-      const frameId = await getFrameId(tabId, targetHost);
+      await sleep(150);
+      let frameId = await getFrameId(tabId, targetHost);
       if (frameId == null) {
         throw new Error(`Couldn't access the page inside the frame for ${vp.name}. The site may block being embedded, or the login cookie didn't carry over.`);
       }
+      // Seed the iframe's storage partition with the user's session once, then reload so
+      // the app boots authenticated (logged-in SPA capture, no per-site config). The
+      // partition persists across the remaining viewports, so we only need to do it once.
+      if (hasAuth && !primed) {
+        await frameEval(tabId, frameId, injectAuthState, [authState.local, authState.session, readableCookies]);
+        await loadFrame(frame, job.url);
+        await sleep(150);
+        frameId = await getFrameId(tabId, targetHost);
+        if (frameId == null) {
+          throw new Error(`Couldn't access the page inside the frame for ${vp.name}. The site may block being embedded, or the login cookie didn't carry over.`);
+        }
+        primed = true;
+      }
+      // SPA / client-rendered pages paint *after* load — wait for content to settle so
+      // we don't screenshot a blank white frame.
+      coverProgress(base + span * 0.1, `Rendering ${vp.name}…`);
+      const rw = await frameEval(tabId, frameId, frameWaitRender, [RENDER_WAIT_MS]);
+      if (DEBUG) dbg(`vp[${i}] ${vp.name} render-wait`, rw, "→ probe", await probeFrame(tabId, frameId));
       // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
       // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
       await frameEval(tabId, frameId, (sel, hideFloating) => {
@@ -250,6 +362,7 @@ async function captureViaIframe(job) {
         base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
         tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`
       );
+      captureLoading(false);   // hide the loader so it isn't captured
       const shot = await captureIframeShot(tabId, frameId, vp, job.options, scale, dpr, frameH, srcX, srcY, onTile);
       if (scale < 1) shot.cssWidth = vp.width; // logical width is correct; image is scaled to fit
       shots.push(shot);
@@ -258,6 +371,7 @@ async function captureViaIframe(job) {
     return shots;
   } finally {
     stage.hidden = true;
+    captureLoading(false);
     frame.src = "about:blank";
     captureWindowId = null;
     await chrome.runtime.sendMessage({ type: "vs-iframe-off" }).catch(() => {});

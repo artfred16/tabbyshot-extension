@@ -71,6 +71,11 @@
       <div class="ch-progress"><div id="cover-bar" class="ch-bar"></div></div>
     </div>
     <iframe id="capture-frame" referrerpolicy="no-referrer-when-downgrade" sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+    <!-- Covers the (white) iframe area while the next viewport loads/renders; hidden the
+         instant before each screenshot so it never appears in a shot. -->
+    <div id="capture-loading" hidden>
+      <div class="cl-box"><span class="cl-spin"></span><span id="cl-text" class="cl-text">Loading…</span></div>
+    </div>
   </div>
 
   <script src="cookie-selectors.js"></script>
