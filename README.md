@@ -123,8 +123,10 @@ Common tasks — each is also a Claude Code skill under `.claude/skills/`:
 | Regenerate the icons (dependency-free) | `python3 icons/gen_icons.py` | `icons/icon*.png` |
 | Make 1280×800 listing tiles | put shots in `promo-src/`, then `python3 make-promo.py` | `dist/promo/*.png` |
 
-To cut a release: bump `version` in `manifest.json`, run `./build.sh`, tag `v<version>`,
-and `gh release create` with the zip (see the `cut-release` skill).
+To cut a release: bump `version` in `manifest.json`, write release notes under
+[`docs/releases/`](docs/releases/), run `./build.sh`, tag `v<version>`, and
+`gh release create` with the zip (see the `cut-release` skill). Each release's notes —
+including what to change on the Chrome Web Store — live in `docs/releases/v<version>.md`.
 
 ## Tech
 

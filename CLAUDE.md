@@ -103,7 +103,9 @@ Project skills live in `.claude/skills/` (each is a `SKILL.md`):
 - **`package-extension`** — run `build.sh` to produce the Web Store zip.
 - **`generate-promo`** — turn `promo-src/` screenshots into 1280×800 listing tiles.
 - **`regenerate-icons`** — regenerate the cat icons from `icons/gen_icons.py`.
-- **`cut-release`** — bump version → build → tag → publish a GitHub release.
+- **`cut-release`** — bump version → write `docs/releases/v<version>.md` → build → tag →
+  publish a GitHub release. Per-release notes (incl. Chrome Web Store update steps) live in
+  [`docs/releases/`](docs/releases/).
 
 ## Conventions
 
