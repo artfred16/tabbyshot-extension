@@ -134,6 +134,10 @@ Manifest V3 · `chrome.debugger` (CDP) · `chrome.tabs.captureVisibleTab` ·
 `chrome.declarativeNetRequest` · `chrome.cookies` · `chrome.scripting` ·
 `chrome.webNavigation` · `chrome.downloads` · `chrome.storage` · JSZip 3.10 · pdf-lib 1.17.
 
+## License
+
+**Proprietary — © 2026 Artfred Dela Cruz. All rights reserved.** This source is published for viewing and portfolio purposes only; no permission is granted to use, copy, modify, or distribute it without prior written consent. See [LICENSE](LICENSE).
+
 ## Author
 
 Made by [artfred16](https://artfred16.github.io).
