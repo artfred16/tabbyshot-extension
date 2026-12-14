@@ -12,8 +12,7 @@ device viewports in one click, lets you **preview** the results, then exports th
 
 - **One-click multi-viewport capture** — render the active tab at each selected
   device size and grab a screenshot of each.
-- **Common viewport presets**, checkable on/off (iPhone SE, iPhone 14 Pro, Pixel 7,
-  iPad Mini, iPad Pro, Laptop, Full HD, QHD).
+- **Common viewport presets** for phone, tablet and desktop sizes, checkable on/off.
 - **Add your own viewports** (name, width, height, device-scale, mobile flag) and
   remove any you don't want. Your list and choices persist via `chrome.storage`.
 - **Full-page or visible-area** capture. Full page scrolls and stitches the whole
@@ -144,4 +143,9 @@ Manifest V3 · `chrome.debugger` (CDP) · `chrome.tabs.captureVisibleTab` ·
 
 ## Author
 
-Made by [artfred16](https://artfred16.github.io).
+Made by artfred16. Download page: [artfred16.github.io/releases/tabbyshot](https://artfred16.github.io/releases/tabbyshot/).
+
+## Support
+
+The app is free, with no ads and no tracking. If it saves you time, you can
+[☕ buy me a coffee](https://buymeacoffee.com/artfred16). Thank you!

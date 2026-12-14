@@ -4,7 +4,7 @@
   "version": "1.2.0",
   "description": "Capture screenshots of any page across multiple device viewports and export them as separate images, a ZIP, or a single PDF.",
   "author": "artfred16",
-  "homepage_url": "https://artfred16.github.io",
+  "homepage_url": "https://artfred16.github.io/releases/tabbyshot/",
   "permissions": [
     "cookies",
     "debugger",
