@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Simplified variant for 16px: full-bleed square, heavier frame, no stripes/nose -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#3730a3"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="104" fill="url(#bg)"/>
+  <path d="M64 176v-64a48 48 0 0 1 48-48h64M336 64h64a48 48 0 0 1 48 48v64M448 336v64a48 48 0 0 1-48 48h-64M176 448h-64a48 48 0 0 1-48-48v-64" fill="none" stroke="#fff" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M168 236l-10-104 82 52q16-4 32 0l82-52-10 104q20 32 10 70-20 70-98 72-78-2-98-72-10-38 10-70z" fill="#fb923c" stroke="#fb923c" stroke-width="16" stroke-linejoin="round"/>
+  <rect x="200" y="262" width="34" height="44" rx="17" fill="#1e1b4b"/>
+  <rect x="278" y="262" width="34" height="44" rx="17" fill="#1e1b4b"/>
+</svg>

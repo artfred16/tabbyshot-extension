@@ -18,6 +18,9 @@ device viewports in one click, lets you **preview** the results, then exports th
   remove any you don't want. Your list and choices persist via `chrome.storage`.
 - **Full-page or visible-area** capture. Full page scrolls and stitches the whole
   scroll height.
+- **Light / Dark color scheme** — force `prefers-color-scheme` so you can capture a site's
+  light *and* dark theme regardless of your OS setting (**Auto** follows the browser). Works
+  in both capture engines; shots are tagged and named `…_light` / `…_dark`.
 - **PNG or JPEG** output, with a **JPEG quality** slider.
 - **Thumbnail preview before download** — review every shot, click a thumbnail to
   enlarge it inline.
@@ -87,7 +90,7 @@ downloads where the blob URL and `chrome.downloads` share one context.
 1. Navigate to the page you want to capture.
 2. Click the toolbar icon.
 3. Check the viewports you want (or add custom ones); pick **Full page** on/off,
-   **PNG/JPEG** (+ quality), and **Images / ZIP / PDF**.
+   **Color scheme** (Auto / Light / Dark), and **PNG/JPEG** (+ quality).
 4. Click **Capture**. The **results tab** opens and runs the capture (hidden background
    tab, or — when blocked — an in-page iframe under a progress header).
 5. On the results tab: click a thumbnail to enlarge, rename shots, untick any you don't
@@ -120,7 +123,8 @@ Common tasks — each is also a Claude Code skill under `.claude/skills/`:
 | Task | Command | Output |
 | --- | --- | --- |
 | Package the Web Store zip | `./build.sh` | `dist/tabbyshot-v<version>.zip` |
-| Regenerate the icons (dependency-free) | `python3 icons/gen_icons.py` | `icons/icon*.png` |
+| Run the unit tests (no deps) | `node --test 'test/*.test.js'` | pass/fail summary |
+| Regenerate the icons from `icons/icon.svg` | LogoLoom MCP pipeline, or `icons/render-icons.sh` | `icons/icon*.png` |
 | Make 1280×800 listing tiles | put shots in `promo-src/`, then `python3 make-promo.py` | `dist/promo/*.png` |
 
 To cut a release: bump `version` in `manifest.json`, write release notes under

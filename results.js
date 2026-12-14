@@ -12,6 +12,10 @@ const state = { shots: [], format: "zip", host: "page" };
 const objectUrls = new Set();
 const pendingRevoke = new Map();
 let captureWindowId = null;
+// Set when the overall capture times out, so the iframe loop stops instead of carrying
+// on (and keeping the DNR rules on) behind the error message.
+let captureAborted = false;
+function checkAborted() { if (captureAborted) throw new Error("Capture cancelled."); }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const $ = (s) => document.querySelector(s);
@@ -34,6 +38,7 @@ function cleanName(s) {
     .slice(0, 80) || "shot";
 }
 function extOf(mime) { return mime === "image/jpeg" ? "jpg" : "png"; }
+function defaultFilename(s) { return cleanName(`${s.vpName}_${s.width}x${s.height}${s.colorScheme ? "_" + s.colorScheme : ""}`); }
 function timestamp() {
   const d = new Date(), p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -228,6 +233,7 @@ async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH,
   let y = 0, guard = 0;
   const tiles = Math.max(1, Math.ceil(fullH / tileCss));
   while (y < fullH && guard < 300) {
+    checkAborted();
     guard++;
     const actualY = await frameEval(tabId, frameId, (yy) => { window.scrollTo(0, yy); return window.scrollY || window.pageYOffset || 0; }, [y]);
     const ay = typeof actualY === "number" ? actualY : y;
@@ -276,15 +282,15 @@ async function captureViaIframe(job) {
   let primed = false;
   dbg("auth", { hasAuth, localKeys: Object.keys(authState.local).length, sessionKeys: Object.keys(authState.session).length, readableCookies: readableCookies.length, host: targetHost, url: job.url });
   // Default cookie-banner selectors + the user's custom ones.
-  const hideParts = [];
-  if (job.options.hideCookies !== false && self.TABBYSHOT_COOKIE_HIDE) hideParts.push(self.TABBYSHOT_COOKIE_HIDE);
-  const userSel = (job.options.hideSelectors || "").trim();
-  if (userSel) hideParts.push(userSel);
-  const hideSel = hideParts.join(", ");
+  const hideCss = self.tabbyshotHideCss(job.options.hideCookies !== false, job.options.hideSelectors);
+  const scheme = job.options.colorScheme === "light" || job.options.colorScheme === "dark" ? job.options.colorScheme : null;
   const N = job.viewports.length;
   try {
     await chrome.runtime.sendMessage({ type: "vs-iframe-on", url: job.url });
     stage.hidden = false;
+    // Color-scheme option: an iframe's prefers-color-scheme follows the color-scheme of its
+    // <iframe> element, so this makes the embedded page render the chosen theme.
+    frame.style.colorScheme = scheme || "";
     coverProgress(2, "Starting…");
     // captureVisibleTab reads this window's active tab — make sure that's us.
     try { if (!me.active) await chrome.tabs.update(tabId, { active: true }); } catch (e) {}
@@ -294,6 +300,7 @@ async function captureViaIframe(job) {
     const headerH = ($("#capture-header").offsetHeight) || 64;   // iframe sits below this
     const availH = stageH - headerH;
     for (let i = 0; i < N; i++) {
+      checkAborted();
       const vp = job.viewports[i];
       const scale = Math.min(1, stageW / vp.width);   // fit the viewport width into the stage
       // Each slice is as tall as the area below the header → fewest captures. (The
@@ -338,10 +345,10 @@ async function captureViaIframe(job) {
       if (DEBUG) dbg(`vp[${i}] ${vp.name} render-wait`, rw, "→ probe", await probeFrame(tabId, frameId));
       // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
       // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
-      await frameEval(tabId, frameId, (sel, hideFloating) => {
+      await frameEval(tabId, frameId, (hide, hideFloating) => {
         const s = document.createElement("style");
         let css = "::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}";
-        if (sel) css += `\n${sel}{display:none!important;}`;
+        if (hide) css += `\n${hide}`;
         s.textContent = css;
         (document.head || document.documentElement).appendChild(s);
         if (hideFloating) {
@@ -357,7 +364,7 @@ async function captureViaIframe(job) {
             }
           } catch (e) {}
         }
-      }, [hideSel, job.options.hideFloating !== false]);
+      }, [hideCss, job.options.hideFloating !== false]);
       const onTile = (tile, tiles) => coverProgress(
         base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
         tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`
@@ -365,6 +372,7 @@ async function captureViaIframe(job) {
       captureLoading(false);   // hide the loader so it isn't captured
       const shot = await captureIframeShot(tabId, frameId, vp, job.options, scale, dpr, frameH, srcX, srcY, onTile);
       if (scale < 1) shot.cssWidth = vp.width; // logical width is correct; image is scaled to fit
+      shot.colorScheme = scheme;
       shots.push(shot);
     }
     coverProgress(100, "Finishing…");
@@ -373,6 +381,7 @@ async function captureViaIframe(job) {
     stage.hidden = true;
     captureLoading(false);
     frame.src = "about:blank";
+    frame.style.colorScheme = "";
     captureWindowId = null;
     await chrome.runtime.sendMessage({ type: "vs-iframe-off" }).catch(() => {});
   }
@@ -428,7 +437,7 @@ async function run() {
   setProgress(4, "Opening capture tab…");
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg || msg.type !== "vs-progress") return;
+    if (!msg || msg.type !== "vs-progress" || (msg.jobId && msg.jobId !== jobId)) return;
     const total = Math.max(1, msg.total);
     const within = msg.tiles && msg.tiles > 1 ? (msg.tile / msg.tiles) / total : 0;
     const pct = 4 + ((msg.done / total) + within) * 90;
@@ -440,6 +449,7 @@ async function run() {
   try {
     const resp = await chrome.runtime.sendMessage({
       type: "vs-capture",
+      jobId,
       tabId: job.tabId,
       url: job.url,
       viewports: job.viewports,
@@ -449,16 +459,17 @@ async function run() {
 
     // Either the service worker captured via the hidden debugger, or it tells us to
     // capture here via an iframe (works with LastPass etc., reliable widths).
+    let timer;
     const rawShots = resp.useIframe
       ? await Promise.race([
           captureViaIframe(job),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("Capture timed out — the page may not have loaded.")), 300000)),
-        ])
+          new Promise((_, rej) => { timer = setTimeout(() => { captureAborted = true; rej(new Error("Capture timed out — the page may not have loaded.")); }, 300000); }),
+        ]).finally(() => clearTimeout(timer))
       : resp.shots;
 
     state.shots = rawShots.map((s) => ({
       ...s, id: uid(),
-      filename: cleanName(`${s.vpName}_${s.width}x${s.height}`),
+      filename: defaultFilename(s),
       include: true,
     }));
     setProgress(100);
@@ -517,9 +528,18 @@ function renderResults() {
     const vp = document.createElement("div");
     vp.className = "shot-vp";
     const clamped = s.cssWidth && Math.abs(s.cssWidth - s.width) > 2;
-    vp.innerHTML = `<b>${s.vpName}</b> · ${s.width}×${s.height}` +
-      (clamped ? ` <span class="tag" title="Captured at the browser's minimum window width">≈${s.cssWidth}px actual</span>` : "") +
-      (s.truncated ? ` <span class="tag" title="Page taller than 16384px — the bottom was cut off">truncated</span>` : "");
+    // Built with DOM nodes, not innerHTML: vpName is user-defined (custom viewports).
+    const vpName = document.createElement("b");
+    vpName.textContent = s.vpName;
+    vp.append(vpName, ` · ${s.width}×${s.height}`);
+    const tag = (text, title) => {
+      const t = document.createElement("span");
+      t.className = "tag"; t.title = title; t.textContent = text;
+      vp.append(" ", t);
+    };
+    if (clamped) tag(`≈${s.cssWidth}px actual`, "Captured at the browser's minimum window width");
+    if (s.truncated) tag("truncated", "Page taller than 16384px — the bottom was cut off");
+    if (s.colorScheme) tag(s.colorScheme, `Captured with prefers-color-scheme: ${s.colorScheme}`);
     const nameRow = document.createElement("div");
     nameRow.className = "shot-name-row";
     const nameInput = document.createElement("input");

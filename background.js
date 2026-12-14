@@ -23,8 +23,9 @@ const PROTOCOL_VERSION = "1.3";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isBlock = (msg) => /different extension|Cannot access/i.test(msg || "");
 
-function progress(done, total, label, tile, tiles) {
-  chrome.runtime.sendMessage({ type: "vs-progress", done, total, label, tile, tiles }).catch(() => {});
+// jobId lets each results tab ignore progress from another tab's concurrent capture.
+function progress(jobId, done, total, label, tile, tiles) {
+  chrome.runtime.sendMessage({ type: "vs-progress", jobId, done, total, label, tile, tiles }).catch(() => {});
 }
 
 // Per-host memory (this browser session) of sites where the debugger was blocked by an
@@ -72,10 +73,13 @@ function cookieDomainsFor(host) {
   return out;
 }
 
-async function iframeRulesOn(url) {
+// The rules are scoped to the results tab running the capture (tabIds), so the stripped
+// framing headers and the re-injected cookie never apply to the user's other browsing.
+async function iframeRulesOn(url, tabId) {
   const host = hostOf(url);
-  if (!host) { await iframeRulesOff(); return; }
+  if (!host || tabId == null) { await iframeRulesOff(); return; }
   const domains = cookieDomainsFor(host);
+  const tabIds = [tabId];
   const rules = [{
     id: DNR_HEADER_RULE, priority: 1,
     action: { type: "modifyHeaders", responseHeaders: [
@@ -84,7 +88,7 @@ async function iframeRulesOn(url) {
       { header: "content-security-policy", operation: "remove" },
       { header: "content-security-policy-report-only", operation: "remove" },
     ] },
-    condition: { requestDomains: [host], resourceTypes: ["sub_frame"] },
+    condition: { requestDomains: [host], tabIds, resourceTypes: ["sub_frame"] },
   }];
   // Re-inject the user's session cookies the browser withholds from a cross-site iframe,
   // across the page's domain family, so logged-in pages — including a separate same-family
@@ -101,7 +105,7 @@ async function iframeRulesOn(url) {
       rules.push({
         id: DNR_COOKIE_RULE, priority: 1,
         action: { type: "modifyHeaders", requestHeaders: [{ header: "cookie", operation: "set", value: cookieStr }] },
-        condition: { requestDomains: domains, resourceTypes: ["sub_frame", "xmlhttprequest", "script", "stylesheet", "image", "font", "media", "other"] },
+        condition: { requestDomains: domains, tabIds, resourceTypes: ["sub_frame", "xmlhttprequest", "script", "stylesheet", "image", "font", "media", "other"] },
       });
     }
   } catch (e) { /* no cookies / permission */ }
@@ -109,6 +113,16 @@ async function iframeRulesOn(url) {
 }
 async function iframeRulesOff() {
   try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [DNR_HEADER_RULE, DNR_COOKIE_RULE] }); } catch (e) { /* ignore */ }
+}
+// If the results tab is closed mid-capture its finally{} never sends "vs-iframe-off" —
+// drop the rules here so they don't outlive the capture.
+async function iframeRulesOffForTab(tabId) {
+  try {
+    const rules = await chrome.declarativeNetRequest.getSessionRules();
+    const ours = rules.some((r) => (r.id === DNR_HEADER_RULE || r.id === DNR_COOKIE_RULE) &&
+      r.condition && Array.isArray(r.condition.tabIds) && r.condition.tabIds.includes(tabId));
+    if (ours) await iframeRulesOff();
+  } catch (e) { /* ignore */ }
 }
 
 /* ---------- promisified chrome APIs ---------- */
@@ -247,6 +261,25 @@ function overlaySetExpr(pct, label) {
   return `(()=>{try{var t=document.getElementById('${PROG_ID}_t'),b=document.getElementById('${PROG_ID}_b');if(t)t.textContent=${JSON.stringify(String(label || ""))};if(b)b.style.width='${Math.round(pct)}%';}catch(e){}})()`;
 }
 
+// "light" / "dark" when the user forced a prefers-color-scheme, else null (follow browser).
+function forcedScheme(options) {
+  const s = options && options.colorScheme;
+  return s === "light" || s === "dark" ? s : null;
+}
+
+// Screenshot clip for one viewport. MAX_DIM limits the OUTPUT image in device pixels,
+// so the CSS height cap shrinks by the device scale (a @3x shot of 16384 CSS px would be
+// 49152 px tall), and very wide custom viewports are downscaled via clip.scale so the
+// image width also stays within the limit.
+function computeClip(vp, contentHeight, fullPage) {
+  const dsf = vp.scale || 1;
+  const clipScale = Math.min(1, MAX_DIM / (vp.width * dsf));
+  const maxCss = Math.floor(MAX_DIM / (dsf * clipScale));
+  const want = fullPage ? Math.max(Math.ceil(contentHeight || 0), vp.height) : vp.height;
+  const height = Math.min(want, maxCss);
+  return { clip: { x: 0, y: 0, width: vp.width, height, scale: clipScale }, truncated: want > maxCss };
+}
+
 /* ===================================================================
  * ENGINE 1 — DEBUG (chrome.debugger, visible capture tab)
  * =================================================================== */
@@ -264,19 +297,15 @@ async function captureViewportDebugger(target, vp, options) {
   await cmd(target, "Emulation.setTouchEmulationEnabled", { enabled: !!vp.mobile, maxTouchPoints: vp.mobile ? 5 : 1 }).catch(() => {});
   await sleep(SETTLE_MS);
 
-  let clip, truncated = false;
+  let contentHeight = vp.height;
   if (options.fullPage) {
     await cmd(target, "Runtime.evaluate", { expression: LAZY_SCROLL, awaitPromise: true }).catch(() => {});
     await sleep(SETTLE_MS);
     const m = await cmd(target, "Page.getLayoutMetrics", {});
     const size = m.cssContentSize || m.contentSize || { height: vp.height };
-    const full = Math.max(Math.ceil(size.height), vp.height);
-    const h = Math.min(full, MAX_DIM);
-    truncated = full > MAX_DIM;
-    clip = { x: 0, y: 0, width: vp.width, height: h, scale: 1 };
-  } else {
-    clip = { x: 0, y: 0, width: vp.width, height: vp.height, scale: 1 };
+    contentHeight = size.height;
   }
+  const { clip, truncated } = computeClip(vp, contentHeight, options.fullPage);
 
   const params = { format: isJpeg ? "jpeg" : "png", captureBeyondViewport: true, fromSurface: true, clip };
   if (isJpeg) params.quality = Math.min(100, Math.max(1, options.quality || 85));
@@ -285,12 +314,14 @@ async function captureViewportDebugger(target, vp, options) {
   const shot = await cmd(target, "Page.captureScreenshot", params);
   await cmd(target, "Runtime.evaluate", { expression: OVERLAY_SHOW }).catch(() => {});
   const mime = isJpeg ? "image/jpeg" : "image/png";
-  return makeShot(vp, mime, shot.data, vp.width, clip.height, truncated);
+  const out = makeShot(vp, mime, shot.data, vp.width, clip.height, truncated);
+  out.colorScheme = forcedScheme(options);
+  return out;
 }
 
 // Returns shots, or throws an Error with `.fallback = true` if the debugger can't be
 // used here (attach refused, or emulation blocked by an injected extension iframe).
-async function captureHidden(url, viewports, options) {
+async function captureHidden(url, viewports, options, jobId) {
   // active:true — a background/inactive tab paints blank, so the capture tab must be
   // visible to render. It shows a progress header and is closed when the capture ends
   // (focus returns to the results tab).
@@ -302,6 +333,12 @@ async function captureHidden(url, viewports, options) {
     catch (e) { const err = new Error("debugger attach refused"); err.fallback = true; throw err; }
 
     await cmd(target, "Page.enable").catch(() => {});
+    // Color-scheme option: emulate prefers-color-scheme BEFORE navigating, so pages that
+    // read matchMedia() once at boot also come up in the chosen theme.
+    const scheme = forcedScheme(options);
+    if (scheme) {
+      await cmd(target, "Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }).catch(() => {});
+    }
     await cmd(target, "Page.navigate", { url }, 15000);
     await waitDebuggerLoad(tab.id, 20000);
     await sleep(500);
@@ -319,15 +356,11 @@ async function captureHidden(url, viewports, options) {
     await cmd(target, "Runtime.evaluate", { expression: RENDER_WAIT, awaitPromise: true, returnByValue: true }, RENDER_WAIT_MS + 2000).catch(() => {});
 
     // Hide cookie banners (defaults) + user selectors + bottom-anchored floating bars.
-    const hideParts = [];
-    if (options.hideCookies !== false && self.TABBYSHOT_COOKIE_HIDE) hideParts.push(self.TABBYSHOT_COOKIE_HIDE);
-    const userSel = (options.hideSelectors || "").trim();
-    if (userSel) hideParts.push(userSel);
-    const hideSel = hideParts.join(", ");
+    const hideCss = self.tabbyshotHideCss(options.hideCookies !== false, options.hideSelectors);
     const floating = options.hideFloating !== false;
-    if (hideSel || floating) {
-      const cssJs = hideSel
-        ? `var s=document.createElement('style');s.textContent=${JSON.stringify(hideSel + "{display:none!important}")};(document.head||document.documentElement).appendChild(s);`
+    if (hideCss || floating) {
+      const cssJs = hideCss
+        ? `var s=document.createElement('style');s.textContent=${JSON.stringify(hideCss)};(document.head||document.documentElement).appendChild(s);`
         : "";
       const floatJs = floating
         ? "var vh=window.innerHeight,all=document.body?document.body.getElementsByTagName('*'):[];for(var i=0;i<all.length;i++){var el=all[i],p=getComputedStyle(el).position;if(p==='fixed'||p==='sticky'){var r=el.getBoundingClientRect();if(r.height&&r.top>vh*0.4)el.style.setProperty('display','none','important');}}"
@@ -339,7 +372,7 @@ async function captureHidden(url, viewports, options) {
     const shots = [];
     for (let i = 0; i < total; i++) {
       const vp = viewports[i];
-      progress(i, total, vp.name);
+      progress(jobId, i, total, vp.name);
       // Update the on-tab progress header (re-inject is idempotent in case the page nuked it).
       await cmd(target, "Runtime.evaluate", { expression: overlayInit }).catch(() => {});
       await cmd(target, "Runtime.evaluate", { expression: overlaySetExpr(Math.round(((i + 1) / total) * 100), `${vp.name} · ${i + 1}/${total}`) }).catch(() => {});
@@ -372,7 +405,7 @@ async function captureHidden(url, viewports, options) {
  * (the iframe engine itself runs in the results page; here we just decide).
  * =================================================================== */
 async function runCapture(req) {
-  const { url, tabId, viewports, options } = req;
+  const { url, tabId, viewports, options, jobId } = req;
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error("This page can't be captured — only http/https pages are supported.");
   }
@@ -383,11 +416,13 @@ async function runCapture(req) {
   // Hidden debugger engine first (exact emulation, no window) — unless known blocked.
   if (!(await isHostBlocked(url))) {
     try {
-      const shots = await captureHidden(url, viewports, options);
+      const shots = await captureHidden(url, viewports, options || {}, jobId);
       return { ok: true, shots, mode: "hidden" };
     } catch (e) {
-      await markHostBlocked(url);
-      if (!(e && e.fallback)) console.log("[Tabbyshot] hidden capture failed, using iframe engine:", e && e.message);
+      // Only remember the host when the debugger was really unusable there; a one-off
+      // failure (timeout, capture tab closed) must not pin the site to the iframe engine.
+      if (e && e.fallback) await markHostBlocked(url);
+      else console.log("[Tabbyshot] hidden capture failed, using iframe engine:", e && e.message);
     }
   }
 
@@ -396,7 +431,7 @@ async function runCapture(req) {
 }
 
 /* ---------- message entry point ---------- */
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
   if (msg.type === "vs-capture") {
     runCapture(msg)
@@ -405,7 +440,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "vs-iframe-on") {
-    iframeRulesOn(msg.url).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
+    iframeRulesOn(msg.url, sender && sender.tab ? sender.tab.id : null).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));
     return true;
   }
   if (msg.type === "vs-iframe-off") {
@@ -413,5 +448,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 });
+
+chrome.tabs.onRemoved.addListener((tabId) => { iframeRulesOffForTab(tabId); });
 
 chrome.debugger.onDetach.addListener(() => {});

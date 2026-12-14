@@ -14,18 +14,21 @@ images, a ZIP, or a single PDF. See `README.md` for the user-facing overview and
   at `chrome://extensions`. There is no transpile/bundle stage.
 - **No runtime network access of any kind.** Everything happens locally in the browser.
   This is a hard invariant — see [Invariants](#invariants--do-not-break).
-- `node` is used *only* by `build.sh` (to read `version` from `manifest.json`).
-  `python3` (+ Pillow for promo tiles) powers the icon/promo tooling. Neither is a
-  runtime dependency of the extension.
-- There is **no test suite** — verify changes manually (see `GUIDELINES.md`).
-- Current version: `manifest.json` → `version` (currently `1.0.0`).
+- `node` is used by `build.sh` (to read `version` from `manifest.json`) and to run the unit
+  tests. `python3` + Pillow power the icon/promo tooling. Neither is a runtime dependency.
+- **Unit tests:** `node --test 'test/*.test.js'` — Node's built-in runner, no deps. Each
+  script is loaded into a `vm` context with a `chrome.*` stub + fake DOM (`test/harness.js`);
+  top-level `const`s are read via `ctx.eval("name")`. Add a regression test with every fix,
+  then still do the manual checks in `GUIDELINES.md`.
+- Current version: `manifest.json` → `version` (currently `1.2.0`).
 
 ## Commands
 
 | Task | Command | Output |
 | --- | --- | --- |
 | Package the Web Store zip | `./build.sh` | `dist/tabbyshot-v<version>.zip` |
-| Regenerate icons | `python3 icons/gen_icons.py` | `icons/icon{16,32,48,128}.png` |
+| Run unit tests | `node --test 'test/*.test.js'` | TAP summary |
+| Regenerate icons | LogoLoom `optimize_svg` → `export_brand_kit` on `icons/icon.svg` (fallback: `icons/render-icons.sh`) | `icons/icon{16,32,48,128}.png` |
 | Make listing screenshots | put raw shots in `promo-src/`, then `python3 make-promo.py` | `dist/promo/screenshot-*.png` (1280×800) |
 
 Each has a matching skill in `.claude/skills/` — see [Skills](#skills). Cutting a
@@ -37,11 +40,13 @@ release (bump → build → tag → GitHub release) is the `cut-release` skill.
 | --- | --- | --- |
 | `manifest.json` | MV3 manifest: name, permissions, `action` popup, `background` service worker. | — |
 | `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage.local`, then open `results.html?job=<id>`. | `DEFAULT_VIEWPORTS`, `DEFAULT_OPTIONS`, `startCapture`, `pruneOldJobs` |
-| `background.js` | **Service worker.** Picks the capture engine; runs the **hidden (debugger)** engine; sets up `declarativeNetRequest` session rules for the **iframe** engine. | `runCapture`, `isDebuggerBlocked`, `captureHidden`, `captureViewportDebugger`, `iframeRulesOn`/`iframeRulesOff`, `MAX_DIM`, `DNR_HEADER_RULE`/`DNR_COOKIE_RULE` |
+| `background.js` | **Service worker.** Picks the capture engine; runs the **hidden (debugger)** engine; sets up `declarativeNetRequest` session rules for the **iframe** engine. | `runCapture`, `isDebuggerBlocked`, `captureHidden`, `captureViewportDebugger`, `iframeRulesOn`/`iframeRulesOff`/`iframeRulesOffForTab`, `computeClip`, `forcedScheme`, `MAX_DIM`, `DNR_HEADER_RULE`/`DNR_COOKIE_RULE` |
 | `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), packages to ZIP (JSZip) / PDF (pdf-lib) / images, downloads. | `run`, `captureViaIframe`, `getFrameId`, `captureIframeShot`, `buildZip`, `buildPdf`, `toJpegBytes`, `startDownload` |
-| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`), shared by both engines. | — |
+| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`) + `self.tabbyshotHideCss()` (cookie and user selectors as **separate** rules, so an invalid user selector can't void banner hiding), shared by both engines. | `tabbyshotHideCss` |
 | `lib/jszip.min.js`, `lib/pdf-lib.min.js` | **Vendored** third-party libs (ZIP / PDF). No network/CDN. | — |
-| `icons/gen_icons.py` | Dependency-free generator for the orange-tabby cat icons. | `cat_pixel`, `make`, `png` |
+| `icons/icon.svg`, `icons/icon-small.svg` | Hand-written icon sources (viewfinder + tabby; simplified 16px variant). | — |
+| `icons/render-icons.sh` | Fallback SVG→PNG renderer (headless Chrome + Pillow). | — |
+| `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM). Not shipped. | `load`, `makeChrome` |
 | `build.sh` | Packages a whitelisted Web Store zip (manifest at root). | — |
 | `make-promo.py` | Turns raw screenshots into 1280×800 listing tiles (Pillow). | — |
 
@@ -67,6 +72,18 @@ release (bump → build → tag → GitHub release) is the `cut-release` skill.
    - `DNR_COOKIE_RULE = 9102` — sets the `Cookie` request header (from
      `chrome.cookies.getAll`), scoped to the captured host.
 
+   Both rules carry `condition.tabIds = [<results tab>]` (taken from the message sender), so
+   they never touch the user's other browsing; they're removed by `vs-iframe-off` and, if
+   the results tab is closed mid-capture, by the `tabs.onRemoved` listener.
+
+**Color scheme option** (`options.colorScheme`: `"auto"` | `"light"` | `"dark"`). Hidden
+engine: `Emulation.setEmulatedMedia` (prefers-color-scheme) *before* `Page.navigate`.
+Iframe engine: sets `color-scheme` on the `<iframe>` element — Chrome derives the embedded
+document's `prefers-color-scheme` from it. Forced shots get `shot.colorScheme`, a tag, and a
+`_light`/`_dark` filename suffix. `"auto"` = follow the browser/OS (no emulation).
+
+**Progress messages** (`vs-progress`) carry the `jobId`; each results tab ignores others'.
+
    It is **flash-free**: a fixed progress header sits on top and shots are cropped to the
    iframe region below it.
 
@@ -89,8 +106,9 @@ These are load-bearing; several are asserted in the **published privacy policy**
    copied anywhere else.
 4. **Permissions are minimal and each is justified in the Web Store.** Adding a permission
    means new review *and* a privacy-policy update. Don't add one casually.
-5. **16384px canvas cap** (`MAX_DIM` in `background.js`, `IFRAME_MAX_DIM` in `results.js`).
-   Taller captures are truncated and flagged — don't raise it without understanding the
+5. **16384px canvas cap** (`MAX_DIM` in `background.js`, `IFRAME_MAX_DIM` in `results.js`),
+   measured in **output (device) pixels**: `computeClip` divides by the device scale and
+   downscales very wide viewports via `clip.scale`. Taller captures are truncated and flagged — don't raise it without understanding the
    canvas limit.
 
 If a change would touch any of these, call it out explicitly rather than landing it
@@ -102,7 +120,7 @@ Project skills live in `.claude/skills/` (each is a `SKILL.md`):
 
 - **`package-extension`** — run `build.sh` to produce the Web Store zip.
 - **`generate-promo`** — turn `promo-src/` screenshots into 1280×800 listing tiles.
-- **`regenerate-icons`** — regenerate the cat icons from `icons/gen_icons.py`.
+- **`regenerate-icons`** — render the icons from `icons/icon.svg` via LogoLoom (or `icons/render-icons.sh`).
 - **`cut-release`** — bump version → write `docs/releases/v<version>.md` → build → tag →
   publish a GitHub release. Per-release notes (incl. Chrome Web Store update steps) live in
   [`docs/releases/`](docs/releases/).
@@ -115,6 +133,9 @@ vanilla DOM, match the surrounding comment density, no new dependencies.
 
 ## Gotchas / context
 
+- There is **no `tabs` permission** on purpose: `<all_urls>` host access already exposes
+  `tab.url`/`title`, and every `chrome.tabs` call used works without it. Don't re-add it.
+
 - The `chrome.debugger` "different extension" error is **not** a bug in this code — it's
   Chromium blocking the debugger because a *foreign* extension injected an iframe into the
   tab. The iframe engine exists to work around it. (See the memory note
@@ -126,5 +147,5 @@ vanilla DOM, match the surrounding comment density, no new dependencies.
   don't carry over → cookie banners reappear; that's why there's selector-based hiding
   (`cookie-selectors.js`) plus the "hide floating bars" option.
 - `build.sh` ships a **whitelist** only — dev/build files (`build.sh`, `make-promo.py`,
-  `promo-src/`, `icons/gen_icons.py`) are excluded from the zip and from release source
+  `promo-src/`, `icons/*.svg`, `icons/render-icons.sh`, `test/`) are excluded from the zip and from release source
   archives (via `.gitattributes` `export-ignore`).

@@ -17,7 +17,8 @@ const DEFAULT_VIEWPORTS = [
   { name: "Desktop — QHD",           width: 2560, height: 1440, scale: 1,     mobile: false, enabled: false },
 ];
 
-const DEFAULT_OPTIONS = { fullPage: true, imageFormat: "png", quality: 85, format: "zip", hideSelectors: "", hideCookies: true, hideFloating: true };
+const DEFAULT_OPTIONS = { fullPage: true, imageFormat: "png", quality: 85, format: "zip", hideSelectors: "", hideCookies: true, hideFloating: true, colorScheme: "auto" };
+const COLOR_SCHEMES = ["auto", "light", "dark"];
 
 const state = { viewports: [], options: { ...DEFAULT_OPTIONS } };
 let activeTab = null;
@@ -44,7 +45,10 @@ async function loadActiveTab() {
   }
 }
 const RESTRICTED = /^(chrome|edge|brave|about|devtools|view-source|chrome-extension|moz-extension):|^https?:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)/i;
-function tabIsCapturable() { return !!activeTab && !!activeTab.url && !RESTRICTED.test(activeTab.url); }
+// Only http(s) can be captured (background.js refuses anything else), so file:, data:,
+// blob: etc. must disable the button here rather than fail after the results tab opens.
+function isCapturableUrl(url) { return !!url && /^https?:\/\//i.test(url) && !RESTRICTED.test(url); }
+function tabIsCapturable() { return !!activeTab && isCapturableUrl(activeTab.url); }
 
 /* ---------- viewport list ---------- */
 function enabledViewports() { return state.viewports.filter((v) => v.enabled); }
@@ -133,6 +137,13 @@ function wireUp() {
   fp.checked = !!state.options.fullPage;
   fp.addEventListener("change", () => { state.options.fullPage = fp.checked; save(); });
 
+  // Color scheme: "auto" follows the browser/OS; light/dark force prefers-color-scheme.
+  if (!COLOR_SCHEMES.includes(state.options.colorScheme)) state.options.colorScheme = "auto";
+  document.querySelectorAll('input[name="colorscheme"]').forEach((r) => {
+    r.checked = r.value === state.options.colorScheme;
+    r.addEventListener("change", () => { if (r.checked) { state.options.colorScheme = r.value; save(); } });
+  });
+
   const hc = $("#hide-cookies");
   hc.checked = state.options.hideCookies !== false;
   hc.addEventListener("change", () => { state.options.hideCookies = hc.checked; save(); });
@@ -204,6 +215,7 @@ async function startCapture() {
       hideSelectors: state.options.hideSelectors || "",
       hideCookies: state.options.hideCookies !== false,
       hideFloating: state.options.hideFloating !== false,
+      colorScheme: state.options.colorScheme,
     },
     ts: Date.now(),
   };

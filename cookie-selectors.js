@@ -52,3 +52,14 @@ self.TABBYSHOT_COOKIE_HIDE = [
   // Cookie Information
   "#coiOverlay", "#coiConsentBanner", ".coi-banner__wrapper",
 ].join(", ");
+
+// Stylesheet text that hides cookie banners and the user's own "also hide" selectors.
+// Each list is its OWN rule: one invalid selector voids a whole selector list, so a
+// typo in the user's selectors must not silently switch off cookie-banner hiding.
+self.tabbyshotHideCss = function (hideCookies, userSelectors) {
+  const rules = [];
+  if (hideCookies && self.TABBYSHOT_COOKIE_HIDE) rules.push(`${self.TABBYSHOT_COOKIE_HIDE}{display:none!important}`);
+  const user = String(userSelectors || "").trim();
+  if (user) rules.push(`${user}{display:none!important}`);
+  return rules.join("\n");
+};

@@ -4,6 +4,9 @@
 build.sh           export-ignore
 make-promo.py      export-ignore
 promo-src/         export-ignore
-icons/gen_icons.py export-ignore
+icons/icon.svg     export-ignore
+icons/icon-small.svg export-ignore
+icons/render-icons.sh export-ignore
+test/              export-ignore
 .gitignore         export-ignore
 .gitattributes     export-ignore

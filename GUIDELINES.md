@@ -52,8 +52,15 @@ via the "reset defaults" control.
 
 ## Manual test checklist
 
-There is no automated test suite. After a change, load the unpacked extension
-(`chrome://extensions` → Developer mode → Load unpacked → this folder) and verify:
+First run the unit tests (Node's built-in runner, no `npm install`):
+
+```bash
+node --test 'test/*.test.js'
+```
+
+They load each script into a `vm` context with an in-memory `chrome.*` stub and a tiny fake
+DOM (`test/harness.js`). Add a regression test next to any fix. Then load the unpacked
+extension (`chrome://extensions` → Developer mode → Load unpacked → this folder) and verify:
 
 1. **A plain page** (e.g. `https://example.com`) captures across 2–3 viewports → preview →
    Images / ZIP / PDF all download.
@@ -67,13 +74,16 @@ There is no automated test suite. After a change, load the unpacked extension
    hanging or producing a corrupt image.
 6. **Full-page vs visible-area**, and **PNG vs JPEG** (quality slider shows/hides
    correctly), produce the expected output.
-7. **Restricted pages** (`chrome://`, the Web Store) are correctly refused with a clear
+7. **Color scheme** Light / Dark on a site with a dark theme renders each theme in both
+   engines (shots get a `light`/`dark` tag and filename suffix); Auto follows the browser.
+8. **Restricted pages** (`chrome://`, the Web Store, `file://`) are correctly refused with a clear
    message.
 
 ## Tooling
 
-- **Icons** — procedurally generated; edit `icons/gen_icons.py` and re-run it (skill:
-  `regenerate-icons`).
+- **Icons** — hand-written SVG (`icons/icon.svg`, plus `icons/icon-small.svg` for 16px)
+  rendered to PNGs via the LogoLoom MCP pipeline, or `icons/render-icons.sh` as a fallback
+  (skill: `regenerate-icons`).
 - **Listing screenshots** — `make-promo.py` turns `promo-src/` shots into 1280×800 tiles
   (skill: `generate-promo`).
 - **Packaging** — `build.sh` produces the whitelisted Web Store zip (skill:
