@@ -47,6 +47,7 @@ release (bump → build → tag → GitHub release) is the `cut-release` skill.
 | `icons/icon.svg`, `icons/icon-small.svg` | Hand-written icon sources (viewfinder + tabby; simplified 16px variant). | — |
 | `icons/render-icons.sh` | Fallback SVG→PNG renderer (headless Chrome + Pillow). | — |
 | `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM). Not shipped. | `load`, `makeChrome` |
+| `about.html/.css/.js` | **About page**, opened in a tab from the popup footer: icon, tagline, version (from the manifest), Buy me a coffee, releases page, portfolio. Static links only. | — |
 | `build.sh` | Packages a whitelisted Web Store zip (manifest at root). | — |
 | `make-promo.py` | Turns raw screenshots into 1280×800 listing tiles (Pillow). | — |
 

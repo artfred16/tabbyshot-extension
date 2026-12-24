@@ -16,6 +16,7 @@ FILES=(
   background.js
   cookie-selectors.js
   popup.html popup.css popup.js
+  about.html about.css about.js
   results.html results.css results.js
   lib/jszip.min.js lib/pdf-lib.min.js
   icons/icon16.png icons/icon32.png icons/icon48.png icons/icon128.png
