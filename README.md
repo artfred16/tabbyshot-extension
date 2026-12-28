@@ -1,12 +1,20 @@
-# Tabbyshot 🐈
+<img src="icons/icon128.png" width="96" height="96" alt="Tabbyshot icon">
 
-*Snap every tab, at every size.*
+# Tabbyshot
 
-A Chrome extension (Manifest V3) that screenshots the current page across multiple
-device viewports in one click, lets you **preview** the results, then exports them as
-**separate images**, a **ZIP**, or a single **PDF**.
+**Every screen size, one click.**
 
-![icon](icons/icon128.png)
+A Chrome extension that screenshots the page you're on at phone, tablet and desktop sizes in one go, in light or dark mode. Check the shots, rename them, and save them as images, a ZIP or a single PDF.
+
+**[Add to Chrome](https://chromewebstore.google.com/detail/tabbyshot/lgggidkebfkfikeegpajhplnenilkoda)** (also for Edge and Brave) · [Download page and install guide](https://artfred16.github.io/releases/tabbyshot/) · [Buy me a coffee](https://buymeacoffee.com/artfred16)
+
+<img src="https://artfred16.github.io/releases/assets/img/tabbyshot/04-results.jpg" width="100%" alt="Results page with six screenshots and download options">
+
+<p>
+  <img src="https://artfred16.github.io/releases/assets/img/tabbyshot/01-popup.jpg" width="32%" alt="Tabbyshot popup open over a web page">
+  <img src="https://artfred16.github.io/releases/assets/img/tabbyshot/02-viewports.jpg" width="32%" alt="Viewport list, color scheme and image format options">
+  <img src="https://artfred16.github.io/releases/assets/img/tabbyshot/03-capturing.jpg" width="32%" alt="Capture in progress with a progress bar">
+</p>
 
 ## Features
 
@@ -78,6 +86,8 @@ downloads where the blob URL and `chrome.downloads` share one context.
   extension injects iframes — e.g. a clean browser profile.
 
 ## Install (unpacked)
+
+Only needed to run the source. To just use Tabbyshot, [add it from the Chrome Web Store](https://chromewebstore.google.com/detail/tabbyshot/lgggidkebfkfikeegpajhplnenilkoda).
 
 1. Open `chrome://extensions`.
 2. Toggle **Developer mode** (top-right) on.
