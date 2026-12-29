@@ -3,7 +3,8 @@
  * Curated cookie-consent banner selectors (major CMPs + common libraries).
  * Injected as `<selectors>{display:none!important}` to hide banners before capture.
  * Only library-specific selectors are included — generic ones (e.g. [id*="cookie"])
- * are deliberately excluded to avoid hiding real page content.
+ * are deliberately excluded to avoid hiding real page content. Home-made banners are
+ * handled by tabbyshotClearBanners() below, which also checks what the element says.
  * Shared by background.js (importScripts) and results.html (<script>).
  */
 self.TABBYSHOT_COOKIE_HIDE = [
@@ -21,8 +22,8 @@ self.TABBYSHOT_COOKIE_HIDE = [
   "#truste-consent-track", "#consent_blackbar", ".truste_overlay", ".truste_box_overlay", "#truste-consent-content", ".trustarc-banner-container",
   // Osano
   ".osano-cm-window", ".osano-cm-dialog", ".osano-cm-dialog--type_bar",
-  // Sourcepoint (overlay only)
-  ".sp_veil",
+  // Sourcepoint (the message id is part of the element id)
+  ".sp_veil", "div[id^='sp_message_container_']",
   // Complianz
   ".cmplz-cookiebanner", "div[id^='cmplz-cookiebanner-']", ".cmplz-cookiebanner-container", "#cmplz-cookiebanner-container", ".cmplz-blocker-container",
   // CookieYes
@@ -51,6 +52,10 @@ self.TABBYSHOT_COOKIE_HIDE = [
   "#axeptio_overlay", ".axeptio_mount", ".ax-widget-container",
   // Cookie Information
   "#coiOverlay", "#coiConsentBanner", ".coi-banner__wrapper",
+  // AppConsent (SFBX)
+  "#appconsent",
+  // Europa Web Toolkit (EU sites), GOV.UK and NHS design systems
+  "#cck_here", ".govuk-cookie-banner", ".nhsuk-cookie-banner",
 ].join(", ");
 
 // Stylesheet text that hides cookie banners and the user's own "also hide" selectors.
@@ -62,4 +67,70 @@ self.tabbyshotHideCss = function (hideCookies, userSelectors) {
   const user = String(userSelectors || "").trim();
   if (user) rules.push(`${user}{display:none!important}`);
   return rules.join("\n");
+};
+
+// The next two run INSIDE the captured page (serialized by both engines), so each must
+// stay self-contained.
+
+// Add the stylesheet from tabbyshotHideCss. A constructed sheet, because a <style> element
+// is ignored on sites whose Content-Security-Policy forbids inline styles.
+self.tabbyshotAddCss = function (css) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  window.__tabbyshotHide = sheet; // tabbyshotClearBanners looks underneath it
+};
+
+// Does what the selector list can't:
+//  1. hides home-made banners: something named after cookies/consent that also talks about
+//     consent (or is an empty backdrop) and floats over the page;
+//  2. undoes the scroll lock a banner leaves on <html>/<body>. A fixed or clipped body
+//     makes the "full page" one screen tall. Only done when a banner was really showing,
+//     so pages that are locked by design keep their layout.
+self.tabbyshotClearBanners = function (listed) {
+  const NAME = /cookie|consent|gdpr|privacy/i;
+  // "consent / privacy / policy / accept" and their relatives in the larger EU languages.
+  const SAYS = /consen|privac|polic[iy]|accept|akzept|accett|aceit|aceptar|zustimm|einwillig|datenschutz|toestemm|samtyk|godk/i;
+  const body = document.body;
+  if (!body) return false;
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+
+  // Our own stylesheet already hides the listed banners; lift it to see if one was up.
+  const sheet = window.__tabbyshotHide;
+  if (sheet) sheet.disabled = true;
+  let found = !!listed && [...document.querySelectorAll(listed)].some(shown);
+  if (sheet) sheet.disabled = false;
+
+  for (const el of body.getElementsByTagName("*")) {
+    if (!NAME.test(`${el.localName} ${el.id} ${el.getAttribute("class") || ""}`)) continue;
+    const inner = el.shadowRoot || el;
+    const text = inner.textContent || "";
+    const fixed = getComputedStyle(el).position === "fixed";
+    const backdrop = fixed && !el.shadowRoot && !el.childElementCount && !text.trim();
+    if (!backdrop && !(/cookie|consent/i.test(text) && SAYS.test(text))) continue;
+    // Page chrome, or a whole page that merely has "privacy" in its name.
+    if (/^(header|nav|main|footer)$/.test(el.localName) || el.querySelector("main,nav,article")) continue;
+    // On screen now and floating: fixed itself, or a wrapper that takes no room in the page
+    // because what it holds is fixed. Anything else may be content (or content for another
+    // viewport), so it stays.
+    const parts = [...inner.querySelectorAll("*")];
+    const floating = fixed ? shown(el) || parts.some(shown)
+      : !el.offsetHeight && parts.some((e) => getComputedStyle(e).position === "fixed" && shown(e));
+    if (!floating) continue;
+    if (!backdrop) found = true;
+    el.style.setProperty("display", "none", "important");
+  }
+
+  if (found) {
+    for (const el of [document.documentElement, body]) {
+      if (getComputedStyle(el).position !== "fixed") continue;
+      el.style.setProperty("position", "relative", "important");
+      el.style.setProperty("inset", "auto", "important"); // lock scripts park the old scroll offset in `top`
+    }
+    if (getComputedStyle(body).overflowY === "hidden" && body.scrollHeight > body.clientHeight + 1) {
+      // `clip` keeps sideways overflow cut off without making <body> a scroller.
+      body.style.setProperty("overflow", "clip visible", "important");
+    }
+  }
+  return found;
 };

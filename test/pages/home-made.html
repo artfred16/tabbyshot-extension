@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Banners made by the site itself. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>.fixed{position:fixed;inset:0} .in{position:fixed;right:0;top:0;width:300px;height:300px}</style>
+<script src="../../cookie-selectors.js"></script>
+<script src="check.js" defer></script>
+</head>
+<body>
+<main data-kept>Real content about cookies and consent <button>Accept</button></main>
+<!-- lemonde.fr: a wall with its own header and footer -->
+<div class="gdpr-wall fixed" data-gone><header>Our site</header>We use cookies. Privacy policy <footer><button>Accept</button></footer></div>
+<!-- velux.com: buttons are links -->
+<div id="cookiebot__body" class="fixed" data-gone>This website uses cookies. You consent by <a href="#">Allow all cookies</a></div>
+<!-- bmwgroup.com, ikea.com: a custom element with everything in its shadow root -->
+<site-cookie-consent style="position:fixed" data-gone></site-cookie-consent>
+<script>document.querySelector("site-cookie-consent").attachShadow({ mode: "open" }).innerHTML = "<section class='in' style='position:fixed;width:300px;height:300px'>We use cookies. <x-button>Accept all</x-button></section>";</script>
+<!-- commerzbank.de: only the wrapper has a telling name, the fixed parts do not -->
+<div id="cookiebox_root" data-gone><div class="drawer-background fixed"></div><div class="in">Briefly agree to cookies. Datenschutz <button>Accept all</button></div></div>
+<!-- inmobi.com: an empty backdrop next to the banner -->
+<div class="cookieModal fixed" data-gone></div>
+</body>
+</html>

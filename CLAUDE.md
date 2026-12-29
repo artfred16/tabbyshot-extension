@@ -42,11 +42,11 @@ release (bump → build → tag → GitHub release) is the `cut-release` skill.
 | `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage.local`, then open `results.html?job=<id>`. | `DEFAULT_VIEWPORTS`, `DEFAULT_OPTIONS`, `startCapture`, `pruneOldJobs` |
 | `background.js` | **Service worker.** Picks the capture engine; runs the **hidden (debugger)** engine; sets up `declarativeNetRequest` session rules for the **iframe** engine. | `runCapture`, `isDebuggerBlocked`, `captureHidden`, `captureViewportDebugger`, `iframeRulesOn`/`iframeRulesOff`/`iframeRulesOffForTab`, `computeClip`, `forcedScheme`, `MAX_DIM`, `DNR_HEADER_RULE`/`DNR_COOKIE_RULE` |
 | `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), packages to ZIP (JSZip) / PDF (pdf-lib) / images, downloads. | `run`, `captureViaIframe`, `getFrameId`, `captureIframeShot`, `buildZip`, `buildPdf`, `toJpegBytes`, `startDownload` |
-| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`) + `self.tabbyshotHideCss()` (cookie and user selectors as **separate** rules, so an invalid user selector can't void banner hiding), shared by both engines. | `tabbyshotHideCss` |
+| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`) + `self.tabbyshotHideCss()` (cookie and user selectors as **separate** rules, so an invalid user selector can't void banner hiding), and two functions that run **inside the page** (keep them self-contained): `tabbyshotAddCss` (constructed stylesheet, because a strict CSP ignores an injected `<style>`) and `tabbyshotClearBanners` (home-made banners, leftover scroll lock). Shared by both engines. | `tabbyshotHideCss`, `tabbyshotAddCss`, `tabbyshotClearBanners` |
 | `lib/jszip.min.js`, `lib/pdf-lib.min.js` | **Vendored** third-party libs (ZIP / PDF). No network/CDN. | — |
 | `icons/icon.svg`, `icons/icon-small.svg` | Hand-written icon sources (viewfinder + tabby; simplified 16px variant). | — |
 | `icons/render-icons.sh` | Fallback SVG→PNG renderer (headless Chrome + Pillow). | — |
-| `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM). Not shipped. | `load`, `makeChrome` |
+| `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM); `banner-pages.test.js` runs the banner hiding on `pages/*.html` in an installed Chrome, headless (skipped without one). Not shipped. | `load`, `makeChrome` |
 | `about.html/.css/.js` | **About page**, opened in a tab from the popup footer: icon, tagline, version (from the manifest), Buy me a coffee, releases page, portfolio. Static links only. | — |
 | `build.sh` | Packages a whitelisted Web Store zip (manifest at root). | — |
 | `make-promo.py` | Turns raw screenshots into 1280×800 listing tiles (Pillow). | — |
@@ -146,7 +146,8 @@ vanilla DOM, match the surrounding comment density, no new dependencies.
   visible results tab rather than a separate window.
 - Cross-site iframes get **partitioned** storage/cookies, so client-side consent flags
   don't carry over → cookie banners reappear; that's why there's selector-based hiding
-  (`cookie-selectors.js`) plus the "hide floating bars" option.
+  (`cookie-selectors.js`) plus the "hide floating bars" option. When a real site gets past it,
+  copy its structure into `test/pages/` and prefer a general rule over a per-site selector.
 - `build.sh` ships a **whitelist** only — dev/build files (`build.sh`, `make-promo.py`,
   `promo-src/`, `icons/*.svg`, `icons/render-icons.sh`, `test/`) are excluded from the zip and from release source
   archives (via `.gitattributes` `export-ignore`).

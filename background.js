@@ -213,6 +213,9 @@ const RENDER_WAIT_MS = 8000;
 // (or after RENDER_WAIT_MS). Mirrors frameWaitRender() in results.js.
 const RENDER_WAIT = `(async()=>{const M=${RENDER_WAIT_MS},t0=Date.now(),s=ms=>new Promise(r=>setTimeout(r,ms)),raf=()=>new Promise(r=>requestAnimationFrame(()=>r()));const score=()=>{const b=document.body;if(!b)return[0,0];const h=Math.max(b.scrollHeight,document.documentElement.scrollHeight);const tx=(b.innerText||'').replace(/\\s+/g,'').length;const n=b.getElementsByTagName('*').length;const m=b.querySelectorAll('img,svg,canvas,video,picture').length;return[tx+n*2+m*5,h];};while(document.readyState!=='complete'&&Date.now()-t0<M)await s(50);try{if(document.fonts&&document.fonts.ready)await Promise.race([document.fonts.ready,s(1500)]);}catch(e){}let p=-1,ph=-1,st=0;while(Date.now()-t0<M){await raf();await raf();const[sc,h]=score();if(sc>0&&sc===p&&h===ph){if(++st>=2)break;}else st=0;p=sc;ph=h;await s(150);}await raf();await s(80);return true;})()`;
 
+// Source text that calls a self-contained function inside the page.
+const inPage = (fn, ...args) => `(${fn})(${args.map((a) => JSON.stringify(a)).join(",")})`;
+
 /* ---------- image helpers ---------- */
 function dataUrlToBlob(dataUrl) {
   const comma = dataUrl.indexOf(",");
@@ -301,6 +304,8 @@ async function captureViewportDebugger(target, vp, options) {
   if (options.fullPage) {
     await cmd(target, "Runtime.evaluate", { expression: LAZY_SCROLL, awaitPromise: true }).catch(() => {});
     await sleep(SETTLE_MS);
+    // Again, now that late banners are up: one may have locked the page height.
+    if (options.hideCookies !== false) await cmd(target, "Runtime.evaluate", { expression: inPage(self.tabbyshotClearBanners, self.TABBYSHOT_COOKIE_HIDE) }, 5000).catch(() => {});
     const m = await cmd(target, "Page.getLayoutMetrics", {});
     const size = m.cssContentSize || m.contentSize || { height: vp.height };
     contentHeight = size.height;
@@ -358,10 +363,10 @@ async function captureHidden(url, viewports, options, jobId) {
     // Hide cookie banners (defaults) + user selectors + bottom-anchored floating bars.
     const hideCss = self.tabbyshotHideCss(options.hideCookies !== false, options.hideSelectors);
     const floating = options.hideFloating !== false;
+    // Before the floating-bar sweep, which could hide the banner that explains a scroll lock.
+    if (options.hideCookies !== false) await cmd(target, "Runtime.evaluate", { expression: inPage(self.tabbyshotClearBanners, self.TABBYSHOT_COOKIE_HIDE) }, 5000).catch(() => {});
     if (hideCss || floating) {
-      const cssJs = hideCss
-        ? `var s=document.createElement('style');s.textContent=${JSON.stringify(hideCss)};(document.head||document.documentElement).appendChild(s);`
-        : "";
+      const cssJs = hideCss ? inPage(self.tabbyshotAddCss, hideCss) + ";" : "";
       const floatJs = floating
         ? "var vh=window.innerHeight,all=document.body?document.body.getElementsByTagName('*'):[];for(var i=0;i<all.length;i++){var el=all[i],p=getComputedStyle(el).position;if(p==='fixed'||p==='sticky'){var r=el.getBoundingClientRect();if(r.height&&r.top>vh*0.4)el.style.setProperty('display','none','important');}}"
         : "";

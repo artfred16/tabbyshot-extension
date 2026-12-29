@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- gov.uk: the policy forbids inline styles, and the banner is part of the page flow. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="style-src 'self'">
+<script src="../../cookie-selectors.js"></script>
+<script src="check.js" defer></script>
+</head>
+<body>
+<div id="global-cookie-message" class="govuk-cookie-banner" data-gone>Cookies on this site <button>Accept additional cookies</button></div>
+<main data-kept>Real content</main>
+</body>
+</html>

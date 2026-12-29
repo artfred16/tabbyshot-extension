@@ -208,15 +208,19 @@ async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH,
   const quality = Math.min(100, Math.max(1, options.quality || 85)) / 100;
 
   // Trigger lazy content, then measure full height and reset scroll.
-  const meta = await frameEval(tabId, frameId, async () => {
+  await frameEval(tabId, frameId, async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     document.documentElement.style.scrollBehavior = "auto";
     const h = () => Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight);
     for (let y = 0; y < h(); y += window.innerHeight) { window.scrollTo(0, y); await sleep(30); }
     window.scrollTo(0, 0);
     await sleep(60);
-    return { sh: h(), iw: window.innerWidth };
   });
+  // Again, now that late banners are up: one may have locked the page height.
+  if (options.hideCookies !== false) await frameEval(tabId, frameId, self.tabbyshotClearBanners, [self.TABBYSHOT_COOKIE_HIDE]);
+  const meta = await frameEval(tabId, frameId, () => ({
+    sh: Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight), iw: window.innerWidth,
+  }));
   const contentH = meta && meta.sh ? meta.sh : vp.height;
   let fullH = options.fullPage ? contentH : vp.height;
   let truncated = false;
@@ -345,12 +349,10 @@ async function captureViaIframe(job) {
       if (DEBUG) dbg(`vp[${i}] ${vp.name} render-wait`, rw, "→ probe", await probeFrame(tabId, frameId));
       // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
       // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
-      await frameEval(tabId, frameId, (hide, hideFloating) => {
-        const s = document.createElement("style");
-        let css = "::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}";
-        if (hide) css += `\n${hide}`;
-        s.textContent = css;
-        (document.head || document.documentElement).appendChild(s);
+      // The banner check goes first: the sweep could hide the banner that explains a scroll lock.
+      if (job.options.hideCookies !== false) await frameEval(tabId, frameId, self.tabbyshotClearBanners, [self.TABBYSHOT_COOKIE_HIDE]);
+      await frameEval(tabId, frameId, self.tabbyshotAddCss, ["::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}\n" + hideCss]);
+      await frameEval(tabId, frameId, (hideFloating) => {
         if (hideFloating) {
           try {
             const vh = window.innerHeight;
@@ -364,7 +366,7 @@ async function captureViaIframe(job) {
             }
           } catch (e) {}
         }
-      }, [hideCss, job.options.hideFloating !== false]);
+      }, [job.options.hideFloating !== false]);
       const onTile = (tile, tiles) => coverProgress(
         base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
         tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`

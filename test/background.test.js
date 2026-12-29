@@ -134,9 +134,24 @@ test("hidden engine injects cookie + user selectors as separate CSS rules", asyn
   debuggerStub(chrome);
   const ctx = bg(chrome);
   await ctx.eval("captureHidden")("https://example.com/", [{ name: "A", width: 400, height: 800 }], { hideSelectors: "#bad[", hideFloating: false }, "j");
-  const expr = chrome.debugger._commands.filter((c) => c.method === "Runtime.evaluate").map((c) => c.params.expression).find((e) => e.includes("#onetrust-banner-sdk"));
+  const expr = chrome.debugger._commands.filter((c) => c.method === "Runtime.evaluate").map((c) => c.params.expression).find((e) => e.includes("replaceSync") && e.includes("#onetrust-banner-sdk"));
   assert.ok(expr, "hide stylesheet not injected");
   assert.match(expr, /\{display:none!important\}\\n#bad\[\{display:none!important\}/);
+});
+
+test("hidden engine clears banners before measuring the page, and only when asked", async () => {
+  for (const hideCookies of [true, false]) {
+    const chrome = makeChrome();
+    debuggerStub(chrome);
+    const ctx = bg(chrome);
+    await ctx.eval("captureHidden")("https://example.com/", [{ name: "A", width: 400, height: 800 }], { hideCookies, fullPage: true }, "j");
+    const log = chrome.debugger._commands.map((c) => (c.method === "Runtime.evaluate" ? c.params.expression : c.method));
+    const clears = log.flatMap((e, i) => (e.includes("[document.documentElement, body]") ? [i] : []));
+    assert.equal(clears.length, hideCookies ? 2 : 0);
+    if (!hideCookies) continue;
+    assert.ok(clears[0] < log.findIndex((e) => e.includes("innerHeight,all=")), "runs before the floating-bar sweep");
+    assert.ok(clears[1] < log.indexOf("Page.getLayoutMetrics"), "runs again before measuring");
+  }
 });
 
 test("DNR rules are scoped to the requesting results tab (regression)", async () => {

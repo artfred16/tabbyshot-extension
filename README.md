@@ -38,7 +38,8 @@ A Chrome extension that screenshots the page you're on at phone, tablet and desk
 - **Works with other extensions installed** (LastPass, Grammarly, wallets, …) — it
   auto-falls-back from the debugger to an in-page **iframe** capture that **stays logged
   in** (it re-injects your session cookie), so injected iframes don't block it.
-- **Auto-hide cookie banners** (a curated list of 89 consent-platform selectors) and
+- **Auto-hide cookie banners** (a curated list of 94 consent-platform selectors, plus a
+  check for home-made banners and the scroll lock a banner leaves behind) and
   **bottom floating bars** (chat widgets, sticky footers), plus a custom "also hide"
   CSS-selector field — under **Advanced settings**.
 - **Flash-free capture** — a fixed progress header with the page rendering centered below.
@@ -50,7 +51,7 @@ A Chrome extension that screenshots the page you're on at phone, tablet and desk
 | `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage`, and open the results page. |
 | `background.js` | Service worker. Picks the engine; for the **hidden** engine it captures via `chrome.debugger` in a background tab. For the **iframe** engine it sets up `declarativeNetRequest` rules (strip framing headers + inject the session cookie). |
 | `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), and packages into ZIP (JSZip) / PDF (pdf-lib) / images. |
-| `cookie-selectors.js` | Curated cookie-consent banner selectors, shared by both engines. |
+| `cookie-selectors.js` | Curated cookie-consent banner selectors and the in-page check for home-made banners, shared by both engines. |
 | `lib/` | Vendored `jszip` and `pdf-lib` (no network / CDN at runtime). |
 
 Two capture engines, chosen automatically per page (a quick `chrome.debugger` attach

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Nothing here is a consent banner, so nothing may be hidden and the locked layout stays. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>html,body{margin:0;height:100%;overflow:hidden} .bar{position:fixed;bottom:0;left:0;width:300px;height:40px} .clip{height:3000px}</style>
+<script src="../../cookie-selectors.js"></script>
+<script src="check.js" defer></script>
+</head>
+<body data-locked>
+<consent-provider style="display:contents"><main data-kept>Real content</main></consent-provider>
+<header class="cookie-shop-header bar" data-kept>Cookie shop. Privacy policy <button>Accept</button></header>
+<div class="cookie-cart bar" data-kept>2 cookies in your bag <button>Check out</button></div>
+<div class="privacy-page bar" data-kept><article>How we use cookies: our privacy policy</article></div>
+<section class="cookie-recipes" data-kept>Cookies we accept no substitutes for</section>
+<div class="chat bar" data-kept>We accept questions about cookies <button>Chat</button></div>
+<!-- osano.com: a demo picture of a banner, drawn with absolute parts in a zero-height box -->
+<div class="scene-consent" data-kept><div style="position:absolute;width:200px;height:100px">We use cookies. Accept</div></div>
+<!-- hidden at this size only: check.js shows it afterwards, like the next viewport would -->
+<div class="desktop-only" hidden><div class="cookie-note" data-later>Our cookie and privacy policy in short</div></div>
+<div id="didomi-host"></div>
+<div class="clip"></div>
+</body>
+</html>
