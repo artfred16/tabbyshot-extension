@@ -6,17 +6,6 @@
  * results page (results.html), which runs the capture and shows preview/download.
  * ========================================================== */
 
-const DEFAULT_VIEWPORTS = [
-  { name: "Mobile — iPhone SE",      width: 375,  height: 667,  scale: 2,     mobile: true,  enabled: true },
-  { name: "Mobile — iPhone 14 Pro",  width: 393,  height: 852,  scale: 3,     mobile: true,  enabled: true },
-  { name: "Mobile — Pixel 7",        width: 412,  height: 915,  scale: 2.625, mobile: true,  enabled: false },
-  { name: "Tablet — iPad Mini",      width: 768,  height: 1024, scale: 2,     mobile: true,  enabled: true },
-  { name: 'Tablet — iPad Pro 11"',   width: 834,  height: 1194, scale: 2,     mobile: true,  enabled: false },
-  { name: "Laptop",                  width: 1366, height: 768,  scale: 1,     mobile: false, enabled: true },
-  { name: "Desktop — Full HD",       width: 1920, height: 1080, scale: 1,     mobile: false, enabled: true },
-  { name: "Desktop — QHD",           width: 2560, height: 1440, scale: 1,     mobile: false, enabled: false },
-];
-
 const DEFAULT_OPTIONS = { fullPage: true, imageFormat: "png", quality: 85, format: "zip", hideSelectors: "", hideCookies: true, hideFloating: true, colorScheme: "auto" };
 const COLOR_SCHEMES = ["auto", "light", "dark"];
 
@@ -24,13 +13,11 @@ const state = { viewports: [], options: { ...DEFAULT_OPTIONS } };
 let activeTab = null;
 
 const $ = (s) => document.querySelector(s);
-const uid = () => `vp_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
-const withIds = (vps) => vps.map((v) => ({ id: uid(), ...v }));
 
 /* ---------- storage ---------- */
 async function load() {
-  const data = await chrome.storage.local.get(["viewports", "options"]);
-  state.viewports = Array.isArray(data.viewports) && data.viewports.length ? data.viewports : withIds(DEFAULT_VIEWPORTS);
+  const data = await chrome.storage.local.get("options");
+  state.viewports = await loadViewports();
   state.options = { ...DEFAULT_OPTIONS, ...(data.options || {}) };
 }
 function save() { return chrome.storage.local.set({ viewports: state.viewports, options: state.options }); }
@@ -78,9 +65,15 @@ function renderViewports() {
     name.textContent = vp.name;
     const dims = document.createElement("div");
     dims.className = "vp-dims";
-    dims.innerHTML = `${vp.width} × ${vp.height}` +
-      (vp.scale && vp.scale !== 1 ? ` <span class="tag">@${vp.scale}x</span>` : "") +
-      (vp.mobile ? ` <span class="tag">mobile</span>` : "");
+    // DOM nodes, not innerHTML: the list can come from an imported file.
+    dims.append(`${vp.width} × ${vp.height}`);
+    const tag = (text) => {
+      const t = document.createElement("span");
+      t.className = "tag"; t.textContent = text;
+      dims.append(" ", t);
+    };
+    if (vp.scale && vp.scale !== 1) tag(`@${vp.scale}x`);
+    if (vp.mobile) tag("mobile");
     meta.append(name, dims);
 
     const del = document.createElement("button");

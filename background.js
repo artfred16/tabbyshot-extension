@@ -1,6 +1,6 @@
 "use strict";
 
-importScripts("cookie-selectors.js"); // sets self.TABBYSHOT_COOKIE_HIDE
+importScripts("cookie-selectors.js", "page-wait.js"); // self.tabbyshot…, shared with results.js
 
 /*
  * Tabbyshot — background service worker.
@@ -21,7 +21,9 @@ const MAX_DIM = 16384;
 const PROTOCOL_VERSION = "1.3";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const isBlock = (msg) => /different extension|Cannot access/i.test(msg || "");
+// "Host access is restricted by policy": the admin blocked some sites for extensions. That
+// refuses the debugger on every site, but the iframe engine still works on the allowed ones.
+const isBlock = (msg) => /different extension|Cannot access|host access is restricted/i.test(msg || "");
 
 // jobId lets each results tab ignore progress from another tab's concurrent capture.
 function progress(jobId, done, total, label, tile, tiles) {
@@ -76,7 +78,8 @@ function cookieDomainsFor(host) {
 // The rules are scoped to the results tab running the capture (tabIds), so the stripped
 // framing headers and the re-injected cookie never apply to the user's other browsing.
 async function iframeRulesOn(url, tabId) {
-  const host = hostOf(url);
+  // Without the port: requestDomains and the cookie lookup only know domains.
+  const host = hostOf(url).replace(/:\d+$/, "");
   if (!host || tabId == null) { await iframeRulesOff(); return; }
   const domains = cookieDomainsFor(host);
   const tabIds = [tabId];
@@ -165,6 +168,7 @@ async function isDebuggerBlocked(tabId) {
   try {
     await attach({ tabId });
   } catch (e) {
+    if (self.tabbyshotPolicyBlocked(e && e.message)) throw new Error(self.TABBYSHOT_POLICY_ERROR);
     return isBlock(e && e.message);
   }
   await detach({ tabId });
@@ -211,7 +215,16 @@ const RENDER_WAIT_MS = 8000;
 // Wait for client-rendered (SPA) content to paint and settle before capturing, so we
 // don't screenshot a blank white shell. Resolves once the DOM size/content stop changing
 // (or after RENDER_WAIT_MS). Mirrors frameWaitRender() in results.js.
-const RENDER_WAIT = `(async()=>{const M=${RENDER_WAIT_MS},t0=Date.now(),s=ms=>new Promise(r=>setTimeout(r,ms)),raf=()=>new Promise(r=>requestAnimationFrame(()=>r()));const score=()=>{const b=document.body;if(!b)return[0,0];const h=Math.max(b.scrollHeight,document.documentElement.scrollHeight);const tx=(b.innerText||'').replace(/\\s+/g,'').length;const n=b.getElementsByTagName('*').length;const m=b.querySelectorAll('img,svg,canvas,video,picture').length;return[tx+n*2+m*5,h];};while(document.readyState!=='complete'&&Date.now()-t0<M)await s(50);try{if(document.fonts&&document.fonts.ready)await Promise.race([document.fonts.ready,s(1500)]);}catch(e){}let p=-1,ph=-1,st=0;while(Date.now()-t0<M){await raf();await raf();const[sc,h]=score();if(sc>0&&sc===p&&h===ph){if(++st>=2)break;}else st=0;p=sc;ph=h;await s(150);}await raf();await s(80);return true;})()`;
+// skipLoad: don't wait for the load event, it was already given up on.
+const renderWait = (skipLoad) => `(async()=>{const M=${RENDER_WAIT_MS},t0=Date.now(),s=ms=>new Promise(r=>setTimeout(r,ms)),raf=()=>new Promise(r=>requestAnimationFrame(()=>r()));const score=()=>{const b=document.body;if(!b)return[0,0];const h=Math.max(b.scrollHeight,document.documentElement.scrollHeight);const tx=(b.innerText||'').replace(/\\s+/g,'').length;const n=b.getElementsByTagName('*').length;const m=b.querySelectorAll('img,svg,canvas,video,picture').length;return[tx+n*2+m*5,h];};while(${!skipLoad}&&document.readyState!=='complete'&&Date.now()-t0<M)await s(50);try{if(document.fonts&&document.fonts.ready)await Promise.race([document.fonts.ready,s(1500)]);}catch(e){}let p=-1,ph=-1,st=0;while(Date.now()-t0<M){await raf();await raf();const[sc,h]=score();if(sc>0&&sc===p&&h===ph){if(++st>=2)break;}else st=0;p=sc;ph=h;await s(150);}await raf();await s(80);return true;})()`;
+
+const LOAD_WAIT_MS = 20000;
+// Runs tabbyshotWaitPictures (page-wait.js) in the page.
+async function waitPictures(target, phase, known, shotHeight) {
+  const args = { phase, known: [...known], idleMs: self.TABBYSHOT_PICTURE_IDLE_MS, maxMs: LOAD_WAIT_MS - 1000, shotHeight: shotHeight || 0 };
+  const r = await cmd(target, "Runtime.evaluate", { expression: inPage(self.tabbyshotWaitPictures, args), awaitPromise: true, returnByValue: true }, LOAD_WAIT_MS + 5000);
+  return (r && r.result && r.result.value) || null;
+}
 
 // Source text that calls a self-contained function inside the page.
 const inPage = (fn, ...args) => `(${fn})(${args.map((a) => JSON.stringify(a)).join(",")})`;
@@ -286,7 +299,8 @@ function computeClip(vp, contentHeight, fullPage) {
 /* ===================================================================
  * ENGINE 1 — DEBUG (chrome.debugger, visible capture tab)
  * =================================================================== */
-async function captureViewportDebugger(target, vp, options) {
+// stuck: keys of pictures that were given up on, shared by all sizes (see page-wait.js).
+async function captureViewportDebugger(target, vp, options, stuck) {
   const isJpeg = options.imageFormat === "jpeg";
   const scale = vp.scale || 1;
 
@@ -304,6 +318,10 @@ async function captureViewportDebugger(target, vp, options) {
   if (options.fullPage) {
     await cmd(target, "Runtime.evaluate", { expression: LAZY_SCROLL, awaitPromise: true }).catch(() => {});
     await sleep(SETTLE_MS);
+  }
+  const pics = await waitPictures(target, "shot", stuck, options.fullPage ? 0 : vp.height).catch(() => null);
+  for (const k of pics ? pics.stuck : []) stuck.add(k);
+  if (options.fullPage) {
     // Again, now that late banners are up: one may have locked the page height.
     if (options.hideCookies !== false) await cmd(target, "Runtime.evaluate", { expression: inPage(self.tabbyshotClearBanners, self.TABBYSHOT_COOKIE_HIDE) }, 5000).catch(() => {});
     const m = await cmd(target, "Page.getLayoutMetrics", {});
@@ -321,6 +339,7 @@ async function captureViewportDebugger(target, vp, options) {
   const mime = isJpeg ? "image/jpeg" : "image/png";
   const out = makeShot(vp, mime, shot.data, vp.width, clip.height, truncated);
   out.colorScheme = forcedScheme(options);
+  out.missing = pics ? pics.missing : 0;
   return out;
 }
 
@@ -335,7 +354,7 @@ async function captureHidden(url, viewports, options, jobId) {
   let attached = false;
   try {
     try { await attach(target); attached = true; }
-    catch (e) { const err = new Error("debugger attach refused"); err.fallback = true; throw err; }
+    catch (e) { const err = new Error(`debugger attach refused: ${e && e.message}`); err.fallback = true; throw err; }
 
     await cmd(target, "Page.enable").catch(() => {});
     // Color-scheme option: emulate prefers-color-scheme BEFORE navigating, so pages that
@@ -345,7 +364,8 @@ async function captureHidden(url, viewports, options, jobId) {
       await cmd(target, "Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }).catch(() => {});
     }
     await cmd(target, "Page.navigate", { url }, 15000);
-    await waitDebuggerLoad(tab.id, 20000);
+    const stuck = new Set();
+    const early = await self.tabbyshotUntilLoaded(waitDebuggerLoad(tab.id, LOAD_WAIT_MS), () => waitPictures(target, "load", stuck), stuck);
     await sleep(500);
 
     // Fast block detection: if another extension has injected a frame, bail to the
@@ -358,7 +378,7 @@ async function captureHidden(url, viewports, options, jobId) {
     }
 
     // Wait for client-rendered (SPA) content to paint before screenshotting a blank shell.
-    await cmd(target, "Runtime.evaluate", { expression: RENDER_WAIT, awaitPromise: true, returnByValue: true }, RENDER_WAIT_MS + 2000).catch(() => {});
+    await cmd(target, "Runtime.evaluate", { expression: renderWait(early), awaitPromise: true, returnByValue: true }, RENDER_WAIT_MS + 2000).catch(() => {});
 
     // Hide cookie banners (defaults) + user selectors + bottom-anchored floating bars.
     const hideCss = self.tabbyshotHideCss(options.hideCookies !== false, options.hideSelectors);
@@ -383,7 +403,7 @@ async function captureHidden(url, viewports, options, jobId) {
       await cmd(target, "Runtime.evaluate", { expression: overlaySetExpr(Math.round(((i + 1) / total) * 100), `${vp.name} · ${i + 1}/${total}`) }).catch(() => {});
       let shot;
       try {
-        shot = await captureViewportDebugger(target, vp, options);
+        shot = await captureViewportDebugger(target, vp, options, stuck);
       } catch (e) {
         // A foreign-extension iframe blocks emulation — bail so we can fall back.
         if (isBlock(e && e.message)) { const err = new Error("debugger blocked by injected iframe"); err.fallback = true; throw err; }
@@ -424,6 +444,7 @@ async function runCapture(req) {
       const shots = await captureHidden(url, viewports, options || {}, jobId);
       return { ok: true, shots, mode: "hidden" };
     } catch (e) {
+      if (self.tabbyshotPolicyBlocked(e && e.message)) throw new Error(self.TABBYSHOT_POLICY_ERROR);
       // Only remember the host when the debugger was really unusable there; a one-off
       // failure (timeout, capture tab closed) must not pin the site to the iframe engine.
       if (e && e.fallback) await markHostBlocked(url);

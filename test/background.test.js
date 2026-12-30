@@ -167,6 +167,15 @@ test("DNR rules are scoped to the requesting results tab (regression)", async ()
   assert.deepEqual(rules.find((r) => r.id === 9102).condition.requestDomains, ["app.example.com", "example.com"]);
 });
 
+test("DNR rules leave the port out of the domain, for sites such as localhost:3000 (regression)", async () => {
+  const chrome = makeChrome();
+  const ctx = bg(chrome);
+  await ctx.eval("iframeRulesOn")("http://localhost:3000/page", 7);
+  const rules = plain(await chrome.declarativeNetRequest.getSessionRules());
+  assert.ok(rules.length > 0);
+  for (const r of rules) assert.deepEqual(r.condition.requestDomains, ["localhost"]);
+});
+
 test("DNR rules are removed when the results tab is closed mid-capture (regression)", async () => {
   const chrome = makeChrome();
   bg(chrome);
@@ -188,4 +197,27 @@ test("parentDomain never widens to a public suffix", () => {
   assert.equal(parentDomain("example.com"), null);
   assert.equal(parentDomain("shop.co.uk"), null);
   assert.equal(parentDomain("a.shop.co.uk"), "shop.co.uk");
+});
+
+test("a screenshot policy is reported, not worked around; ordinary errors are not mistaken for one", async () => {
+  const shots = { url: "https://example.com/", tabId: 9, viewports: [{ name: "A", width: 400, height: 800 }], options: {} };
+  // From Chromium's debugger_api.cc.
+  for (const message of ["Screenshot capture is restricted by policy.", "Screenshot capture is restricted on this target."]) {
+    for (const tabId of [9, null]) { // refused on the user's tab, or only on the capture tab
+      const chrome = makeChrome();
+      chrome.debugger.attach = (_t, _v, cb) => { chrome.runtime.lastError = { message }; cb(); chrome.runtime.lastError = undefined; };
+      const ctx = load("background.js", { chrome });
+      await assert.rejects(ctx.eval("runCapture")({ ...shots, tabId }), /policy blocks screenshots/);
+    }
+  }
+  const blocked = load("background.js").eval("self.tabbyshotPolicyBlocked");
+  for (const m of ["Page.captureScreenshot: timed out", "Page.captureScreenshot: Unable to capture screenshot", "Cannot attach to this target.",
+    "Cannot access a chrome-extension:// URL of different extension", "Host access is restricted by policy.", "", undefined]) assert.equal(blocked(m), false, m);
+});
+
+test("a policy that blocks some sites refuses the debugger everywhere, so the iframe engine is used", async () => {
+  const chrome = makeChrome();
+  chrome.debugger.attach = (_t, _v, cb) => { chrome.runtime.lastError = { message: "Host access is restricted by policy." }; cb(); chrome.runtime.lastError = undefined; };
+  const r = await load("background.js", { chrome }).eval("runCapture")({ url: "https://example.com/", tabId: 9, viewports: [], options: {} });
+  assert.equal(r.useIframe, true);
 });

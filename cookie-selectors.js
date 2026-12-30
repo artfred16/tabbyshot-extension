@@ -69,6 +69,17 @@ self.tabbyshotHideCss = function (hideCookies, userSelectors) {
   return rules.join("\n");
 };
 
+// A work or school policy that forbids screenshots stops both engines, so there is nothing to
+// fall back to. Loose on purpose, as the wording differs per API and Chrome version:
+// "Screenshot capture is restricted by policy." / "… on this target." (debugger.attach),
+// "Taking screenshots has been disabled" and "Administrator policy disables screen capture
+// when confidential content is visible" (captureVisibleTab).
+self.TABBYSHOT_POLICY_ERROR = "Your browser is managed by your work or school, and its policy blocks screenshots here. Tabbyshot can't capture this page. Ask your administrator if you need it.";
+self.tabbyshotPolicyBlocked = function (message) {
+  const m = String(message || "");
+  return /screen ?shots?\b|screen capture/i.test(m) && /restrict|disable|block|not allowed|policy/i.test(m);
+};
+
 // The next two run INSIDE the captured page (serialized by both engines), so each must
 // stay self-contained.
 

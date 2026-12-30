@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Export or import sizes — Tabbyshot</title>
+  <link rel="icon" href="icons/icon32.png" />
+  <link rel="stylesheet" href="about.css" />
+  <link rel="stylesheet" href="sizes.css" />
+</head>
+<body>
+  <main>
+    <img src="icons/icon128.png" width="72" height="72" alt="" />
+    <h1>Export or import sizes</h1>
+    <p class="soft" id="sizes-count"></p>
+
+    <section class="card">
+      <h2>Export</h2>
+      <p>Save all your sizes and their names to a file, as a backup or for another computer.</p>
+      <button id="export-sizes" type="button">Export sizes</button>
+    </section>
+    <section class="card">
+      <h2>Import</h2>
+      <p>Add the sizes from such a file to your list. The sizes you have now stay, and ones you already have are skipped.</p>
+      <button id="import-sizes" type="button">Choose a file…</button>
+      <input id="sizes-file" type="file" accept=".json,application/json" hidden />
+    </section>
+    <p id="sizes-status" class="status" role="status"></p>
+  </main>
+  <script src="viewports.js"></script>
+  <script src="sizes.js"></script>
+</body>
+</html>

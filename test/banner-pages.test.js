@@ -12,13 +12,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { pathToFileURL } = require("node:url");
-
-const CHROME = [
-  process.env.CHROME,
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/usr/bin/google-chrome", "/usr/bin/chromium",
-].find((p) => p && fs.existsSync(p));
+const { CHROME } = require("./browser");
 const PAGES = path.join(__dirname, "pages");
 
 for (const file of fs.readdirSync(PAGES).filter((f) => f.endsWith(".html"))) {

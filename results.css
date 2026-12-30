@@ -83,6 +83,9 @@ main { padding: 24px 20px 40px; }
 .shot-card.zoom .shot-thumb-wrap { aspect-ratio: auto; max-height: 70vh; cursor: zoom-out; }
 .shot-card.zoom .shot-thumb { height: auto; object-fit: contain; }
 .shot-include { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; accent-color: var(--indigo); cursor: pointer; }
+.shot-card.failed { padding: 12px; border-color: var(--danger); box-shadow: none; }
+.shot-error { margin: 6px 0 0; color: var(--danger); line-height: 1.45; }
+.shot-note { margin: 0; font-size: 12px; color: #b45309; line-height: 1.45; }
 .shot-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; }
 .shot-vp { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shot-vp b { color: var(--text); font-weight: 600; }

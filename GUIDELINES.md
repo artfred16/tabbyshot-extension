@@ -45,7 +45,7 @@ load-bearing invariants, see `CLAUDE.md`; for the user-facing overview, `README.
 
 ## Adding a viewport preset
 
-Edit `DEFAULT_VIEWPORTS` in `popup.js`. Each entry is
+Edit `DEFAULT_VIEWPORTS` in `viewports.js`. Each entry is
 `{ name, width, height, deviceScaleFactor, mobile, enabled }`. Users can also add custom
 viewports at runtime; the list persists in `chrome.storage.local`. Defaults are restored
 via the "reset defaults" control.
@@ -76,6 +76,7 @@ extension (`chrome://extensions` → Developer mode → Load unpacked → this f
    correctly), produce the expected output.
 7. **Color scheme** Light / Dark on a site with a dark theme renders each theme in both
    engines (shots get a `light`/`dark` tag and filename suffix); Auto follows the browser.
+   `test/capture.test.js` checks this in a real Chrome.
 8. **Restricted pages** (`chrome://`, the Web Store, `file://`) are correctly refused with a clear
    message.
 

@@ -23,6 +23,7 @@ A Chrome extension that screenshots the page you're on at phone, tablet and desk
 - **Common viewport presets** for phone, tablet and desktop sizes, checkable on/off.
 - **Add your own viewports** (name, width, height, device-scale, mobile flag) and
   remove any you don't want. Your list and choices persist via `chrome.storage`.
+- **Export or import your sizes** as a JSON file, as a backup or for another computer.
 - **Full-page or visible-area** capture. Full page scrolls and stitches the whole
   scroll height.
 - **Light / Dark color scheme** — force `prefers-color-scheme` so you can capture a site's
@@ -31,6 +32,8 @@ A Chrome extension that screenshots the page you're on at phone, tablet and desk
 - **PNG or JPEG** output, with a **JPEG quality** slider.
 - **Thumbnail preview before download** — review every shot, click a thumbnail to
   enlarge it inline.
+- **Slow pictures are waited for.** When a picture never loads, the capture goes on without it
+  and the shot says so.
 - **Per-shot file naming** — rename any screenshot, and **include/exclude** individual
   shots from the export.
 - **Export as Images / ZIP / PDF** — one PDF page per viewport; PDFs embed JPEG when it's
@@ -49,9 +52,11 @@ A Chrome extension that screenshots the page you're on at phone, tablet and desk
 | Piece | Role |
 | --- | --- |
 | `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage`, and open the results page. |
+| `viewports.js`, `sizes.html/.css/.js` | The viewport list, and the page to export or import it. |
 | `background.js` | Service worker. Picks the engine; for the **hidden** engine it captures via `chrome.debugger` in a background tab. For the **iframe** engine it sets up `declarativeNetRequest` rules (strip framing headers + inject the session cookie). |
 | `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), and packages into ZIP (JSZip) / PDF (pdf-lib) / images. |
 | `cookie-selectors.js` | Curated cookie-consent banner selectors and the in-page check for home-made banners, shared by both engines. |
+| `page-wait.js` | Waits for the page's pictures and gives up on stuck ones, shared by both engines. |
 | `lib/` | Vendored `jszip` and `pdf-lib` (no network / CDN at runtime). |
 
 Two capture engines, chosen automatically per page (a quick `chrome.debugger` attach
@@ -119,6 +124,8 @@ Only needed to run the source. To just use Tabbyshot, [add it from the Chrome We
 - **Browser/system pages** (`chrome://`, the Web Store, `view-source:`, other
   extensions, PDFs) can't be captured. Try a plain site like `https://example.com` to
   confirm the extension is working.
+- A picture that shows no sign of life for 8 seconds is left out. Pictures that fail with an error
+  look the way they do on the page, without a note.
 - Very tall pages are capped at 16384px (the canvas/screenshot ceiling).
 
 ## Development

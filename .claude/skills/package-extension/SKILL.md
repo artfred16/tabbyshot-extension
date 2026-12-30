@@ -17,7 +17,7 @@ at the zip root.
 - Requires `node` on PATH (used only to read `version` from `manifest.json`).
 - Output: `dist/tabbyshot-v<version>.zip` (e.g. `dist/tabbyshot-v1.0.0.zip`).
 - The script **whitelists** the shipping files — `manifest.json`, `background.js`,
-  `cookie-selectors.js`, `popup.*`, `results.*`, `lib/*.min.js`, `icons/icon*.png`. Dev
+  `cookie-selectors.js`, `page-wait.js`, `viewports.js`, `popup.*`, `sizes.*`, `results.*`, `lib/*.min.js`, `icons/icon*.png`. Dev
   and build files (`build.sh`, `make-promo.py`, `promo-src/`, `icons/*.svg`, `icons/render-icons.sh`, `test/`,
   `README.md`, etc.) are intentionally excluded.
 - It fails loudly if any whitelisted file is missing.

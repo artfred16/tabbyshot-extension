@@ -8,7 +8,7 @@
  * previews / packages / downloads here (blob + chrome.downloads share this context).
  * ========================================================== */
 
-const state = { shots: [], format: "zip", host: "page" };
+const state = { shots: [], failed: [], format: "zip", host: "page" };
 const objectUrls = new Set();
 const pendingRevoke = new Map();
 let captureWindowId = null;
@@ -86,26 +86,59 @@ async function captureTabRetry() {
   let last;
   for (let i = 0; i < 6; i++) {
     try { return await captureTab(); }
-    catch (e) { last = e; if (/MAX_CAPTURE|quota/i.test(e.message || "")) { await sleep(700); continue; } throw e; }
+    catch (e) {
+      last = e;
+      if (self.tabbyshotPolicyBlocked(e.message)) { const err = new Error(self.TABBYSHOT_POLICY_ERROR); err.policy = true; throw err; }
+      if (/MAX_CAPTURE|quota/i.test(e.message || "")) { await sleep(700); continue; }
+      throw e;
+    }
   }
   throw last;
 }
-function loadFrame(frame, url) {
-  return new Promise((resolve) => {
+const LOAD_WAIT_MS = 25000;
+// Resolves when the page has loaded, or when only stuck pictures are left (then true).
+async function loadFrame(tabId, frame, url, stuck) {
+  // Empty the frame first, so that nothing below looks at the page that was in it before.
+  frame.src = "about:blank";
+  for (let i = 0; i < 20; i++) {
+    await sleep(60);
+    if (await findFrame(tabId, hostOf(url)).catch(() => null) == null) break;
+  }
+  const loaded = new Promise((resolve) => {
     const finish = () => { frame.removeEventListener("load", finish); clearTimeout(t); resolve(); };
-    const t = setTimeout(finish, 25000);
+    const t = setTimeout(finish, LOAD_WAIT_MS);
     frame.addEventListener("load", finish, { once: true });
     frame.src = url;
   });
+  return self.tabbyshotUntilLoaded(loaded, async () => {
+    checkAborted();
+    return waitPictures(tabId, await findFrame(tabId, hostOf(url)), "load", stuck);
+  }, stuck);
+}
+// Runs tabbyshotWaitPictures (page-wait.js) in the frame. "Immediately": don't wait for a slow page.
+async function waitPictures(tabId, frameId, phase, known, shotHeight) {
+  if (frameId == null) return null;
+  const args = { id: uid(), phase, known: [...known], idleMs: self.TABBYSHOT_PICTURE_IDLE_MS, maxMs: LOAD_WAIT_MS - 1000, shotHeight: shotHeight || 0 };
+  for (;;) {
+    const res = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: self.tabbyshotWaitPictures, args: [args], injectImmediately: true });
+    const r = (res && res[0] && res[0].result) || null;
+    if (r !== "waiting") return r;
+    checkAborted();
+    await sleep(200);
+  }
+}
+// The DIRECT child of the top frame (parentFrameId === 0) on the target host.
+async function findFrame(tabId, targetHost) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId });
+  const f = (frames || []).find((fr) => fr.parentFrameId === 0 && fr.frameId !== 0 && fr.url && hostOf(fr.url) === targetHost);
+  return f ? f.frameId : null;
 }
 async function getFrameId(tabId, targetHost) {
-  // Retry: the frame may not be registered the instant onload fires. Match the DIRECT
-  // child of the top frame (parentFrameId === 0) on the target host.
+  // Retry: the frame may not be registered the instant onload fires.
   for (let i = 0; i < 6; i++) {
     try {
-      const frames = await chrome.webNavigation.getAllFrames({ tabId });
-      const f = (frames || []).find((fr) => fr.parentFrameId === 0 && fr.frameId !== 0 && fr.url && hostOf(fr.url) === targetHost);
-      if (f) return f.frameId;
+      const id = await findFrame(tabId, targetHost);
+      if (id != null) return id;
     } catch { /* retry */ }
     await sleep(250);
   }
@@ -117,6 +150,25 @@ async function frameEval(tabId, frameId, func, args) {
     const res = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func, args: args || [] });
     return res && res[0] ? res[0].result : null;
   } catch { return null; }
+}
+
+// A refused or failed load leaves Chrome's own error page in the frame, under the address we
+// asked for. Extensions can never run a script in that page, while they can in any real page,
+// however plain or slow, so that is the test. Tried a few times: a page that is just moving on
+// to its next address can refuse once.
+async function checkFrameLoaded(tabId, frameId) {
+  let why = "";
+  for (let i = 0; i < 4; i++) {
+    try {
+      // Not frameEval, which hides the reason. "Immediately": don't wait for a slow page.
+      const res = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => true, injectImmediately: true });
+      if (res && res[0]) return;
+    } catch (e) { why = (e && e.message) || ""; }
+    await sleep(300);
+  }
+  throw new Error(/policy/i.test(why)
+    ? "Your browser is managed by your work or school, and its policy keeps extensions off this site."
+    : "The page didn't load inside Tabbyshot's frame. The site may refuse to be shown inside another page, or the connection failed.");
 }
 
 const DEBUG = false; // flip to true for verbose capture logging in the results-page console
@@ -156,8 +208,8 @@ function injectAuthState(local, session, cookies) {
 const RENDER_WAIT_MS = 8000;
 // Injected into the capture frame: resolve once client-rendered (SPA) content has
 // painted and stopped changing (or after maxMs), so we don't screenshot a blank shell.
-// Mirrors RENDER_WAIT in background.js.
-async function frameWaitRender(maxMs) {
+// Mirrors renderWait in background.js.
+async function frameWaitRender(maxMs, skipLoad) {
   const t0 = Date.now();
   const s = (ms) => new Promise((r) => setTimeout(r, ms));
   const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
@@ -170,7 +222,7 @@ async function frameWaitRender(maxMs) {
     const m = b.querySelectorAll("img,svg,canvas,video,picture").length;
     return [tx + n * 2 + m * 5, h];
   };
-  while (document.readyState !== "complete" && Date.now() - t0 < maxMs) await s(50);
+  while (!skipLoad && document.readyState !== "complete" && Date.now() - t0 < maxMs) await s(50);
   try { if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, s(1500)]); } catch (e) {}
   let p = -1, ph = -1, st = 0;
   while (Date.now() - t0 < maxMs) {
@@ -199,11 +251,59 @@ function captureLoading(show, text) {
   el.hidden = !show;
 }
 
+// Fit the iframe to the window as it is right now: scaled down to the stage width, centred,
+// below the header. availH = room left for it (less a small margin), in CSS px.
+function fitFrame(vpWidth) {
+  const stage = $("#capture-stage"), frame = $("#capture-frame");
+  const stageW = stage.clientWidth || window.innerWidth;
+  const stageH = stage.clientHeight || window.innerHeight;
+  const top = $("#capture-header").offsetHeight || 64;
+  const scale = Math.min(1, stageW / vpWidth);
+  const left = Math.max(0, Math.round((stageW - vpWidth * scale) / 2));
+  frame.style.left = left + "px";
+  frame.style.transform = `scale(${scale})`;
+  return { scale, left, top, availH: stageH - top - 8 };
+}
+
+const windowSize = () => [window.innerWidth, window.innerHeight, window.devicePixelRatio].join("x");
+
+// Screenshot the slice of the page that starts at y. The window is measured for every slice,
+// because it can change during a capture: the browser's "started debugging" bar comes and
+// goes, or the user resizes the window or moves it to another screen. Trusting the size from
+// the start of the capture left empty strips between the slices.
+// Returns the bitmap, the page position (y) and height it really shows, where that is in the
+// bitmap (sx, sy) and how many bitmap pixels one page pixel takes (px).
+async function captureSlice(tabId, frameId, vp, tileH, y) {
+  const frame = $("#capture-frame");
+  for (let i = 0; i < 10; i++) {
+    checkAborted();
+    const size = windowSize();
+    const dpr = window.devicePixelRatio || 1;
+    const fit = fitFrame(vp.width);
+    if (fit.availH < 20) throw new Error("The window is too small to capture the page. Make it taller and try again.");
+    const actualY = await frameEval(tabId, frameId, (yy) => { window.scrollTo(0, yy); return window.scrollY || window.pageYOffset || 0; }, [y]);
+    const ay = typeof actualY === "number" ? actualY : y;
+    // When the window has become too short for the whole iframe, the end of the page can't be
+    // scrolled into view, so slide the iframe up under the header instead.
+    const height = Math.min(tileH, fit.availH / fit.scale);
+    const lift = Math.max(0, Math.min(y - ay, tileH - height));
+    frame.style.top = fit.top - Math.round(lift * fit.scale * dpr) / dpr + "px";
+    await sleep(IFRAME_TILE_MS);
+    const bmp = await createImageBitmap(await (await fetch(await captureTabRetry())).blob());
+    const px = fit.scale * dpr, sx = Math.round(fit.left * dpr), sy = Math.round(fit.top * dpr);
+    // Same window as before, and the slice is completely in the picture (one pixel of rounding).
+    if (windowSize() === size && sx + vp.width * px <= bmp.width + 1 && sy + height * px <= bmp.height + 1) {
+      return { bmp, y: ay + lift, height, sx, sy, px };
+    }
+    bmp.close(); // the window changed while this slice was taken: take it again
+  }
+  throw new Error("Couldn't get a complete picture of the window. Leave its size as it is during the capture and try again.");
+}
+
 // Capture one viewport from the iframe (scroll-and-stitch for full page).
-// tileH = the iframe's element height (how much is captured per slice).
-// srcX/srcY = device-pixel offset of the iframe in the captured tab (it's centered
-// horizontally and sits below the header).
-async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH, srcX, srcY, onTile) {
+// scale/dpr set the size of the output image; tileH = the iframe's element height (the most
+// one slice can show). stuck = pictures given up on, shared by all sizes (see page-wait.js).
+async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH, onTile, stuck = new Set()) {
   const mime = options.imageFormat === "jpeg" ? "image/jpeg" : "image/png";
   const quality = Math.min(100, Math.max(1, options.quality || 85)) / 100;
 
@@ -216,6 +316,8 @@ async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH,
     window.scrollTo(0, 0);
     await sleep(60);
   });
+  const pics = await waitPictures(tabId, frameId, "shot", stuck, options.fullPage ? 0 : vp.height).catch(() => null);
+  for (const k of pics ? pics.stuck : []) stuck.add(k);
   // Again, now that late banners are up: one may have locked the page height.
   if (options.hideCookies !== false) await frameEval(tabId, frameId, self.tabbyshotClearBanners, [self.TABBYSHOT_COOKIE_HIDE]);
   const meta = await frameEval(tabId, frameId, () => ({
@@ -227,34 +329,48 @@ async function captureIframeShot(tabId, frameId, vp, options, scale, dpr, tileH,
   const maxCss = Math.floor(IFRAME_MAX_DIM / (scale * dpr));
   if (fullH > maxCss) { fullH = maxCss; truncated = true; }
 
-  const srcW = Math.round(vp.width * scale * dpr);   // on-screen iframe width in device px
-  const tileCss = tileH || vp.height;                 // scroll step (iframe element height)
-  const canvas = document.createElement("canvas");
-  canvas.width = srcW;
-  canvas.height = Math.round(fullH * scale * dpr);
+  const outPx = scale * dpr;                          // output pixels per page CSS pixel
+  let canvas = document.createElement("canvas");
+  canvas.width = Math.round(vp.width * outPx);
+  canvas.height = Math.round(fullH * outPx);
   const ctx = canvas.getContext("2d");
 
-  let y = 0, guard = 0;
-  const tiles = Math.max(1, Math.ceil(fullH / tileCss));
+  // Slices overlap by two output pixels, so rounding at fractional scales (browser zoom,
+  // 125% displays) can't leave a hairline between them.
+  const overlap = Math.ceil(2 / outPx);
+  let y = 0, guard = 0, drawnTo = 0;
+  const tiles = Math.max(1, Math.ceil(fullH / (tileH - overlap)));
   while (y < fullH && guard < 300) {
     checkAborted();
     guard++;
-    const actualY = await frameEval(tabId, frameId, (yy) => { window.scrollTo(0, yy); return window.scrollY || window.pageYOffset || 0; }, [y]);
-    const ay = typeof actualY === "number" ? actualY : y;
-    await sleep(IFRAME_TILE_MS);
-    const bmp = await createImageBitmap(await (await fetch(await captureTabRetry())).blob());
-    const srcH = Math.round(Math.min(tileCss, fullH - ay) * scale * dpr);
-    ctx.drawImage(bmp, srcX, srcY, srcW, srcH, 0, Math.round(ay * scale * dpr), srcW, srcH);
-    bmp.close();
-    if (onTile) onTile(guard, tiles);
-    if (ay + tileCss >= fullH - 1) break;
-    y += tileCss;
+    const s = await captureSlice(tabId, frameId, vp, tileH, y);
+    const from = Math.round(s.y * outPx);
+    const to = Math.min(canvas.height, Math.round((s.y + s.height) * outPx));
+    const k = s.px / outPx; // 1 unless the window changed since the start
+    if (to > from) ctx.drawImage(s.bmp, s.sx, s.sy, canvas.width * k, (to - from) * k, 0, from, canvas.width, to - from);
+    s.bmp.close();
+    drawnTo = Math.max(drawnTo, to);
+    if (onTile) onTile(guard, Math.max(guard, tiles));
+    const next = s.y + s.height - overlap;
+    if (s.y + s.height >= fullH - 1 || next <= y) break; // done, or the page ends earlier than measured
+    y = next;
+  }
+  // scrollHeight is rounded and a page can get shorter while it is captured: cut off what
+  // was never drawn rather than leaving it empty.
+  if (drawnTo > 0 && drawnTo < canvas.height) {
+    const cut = document.createElement("canvas");
+    cut.width = canvas.width;
+    cut.height = drawnTo;
+    cut.getContext("2d").drawImage(canvas, 0, 0);
+    canvas = cut;
+    fullH = Math.min(fullH, Math.round(drawnTo / outPx));
   }
 
   const blob = await new Promise((res) => canvas.toBlob(res, mime, mime === "image/jpeg" ? quality : undefined));
   if (!blob) throw new Error("Failed to encode the screenshot (the page may be too tall).");
   const shot = makeShot(vp, mime, await blobToBase64(blob), vp.width, fullH);
   shot.truncated = truncated;
+  shot.missing = pics ? pics.missing : 0;
   return shot;
 }
 
@@ -262,11 +378,10 @@ async function captureViaIframe(job) {
   const me = await chrome.tabs.getCurrent();
   const tabId = me.id;
   captureWindowId = me.windowId;
-  const dpr = window.devicePixelRatio || 1;
   const targetHost = hostOf(job.url);
   const stage = $("#capture-stage");
   const frame = $("#capture-frame");
-  const shots = [];
+  const shots = [], failed = [], stuck = new Set();
 
   // Mirror the user's OWN session into the capture frame so logged-in SPAs render
   // logged-in — fully generic (no per-site config), all on this device. localStorage /
@@ -299,91 +414,93 @@ async function captureViaIframe(job) {
     // captureVisibleTab reads this window's active tab — make sure that's us.
     try { if (!me.active) await chrome.tabs.update(tabId, { active: true }); } catch (e) {}
 
-    const stageW = stage.clientWidth || window.innerWidth;
-    const stageH = stage.clientHeight || window.innerHeight;
-    const headerH = ($("#capture-header").offsetHeight) || 64;   // iframe sits below this
-    const availH = stageH - headerH;
     for (let i = 0; i < N; i++) {
       checkAborted();
       const vp = job.viewports[i];
-      const scale = Math.min(1, stageW / vp.width);   // fit the viewport width into the stage
-      // Each slice is as tall as the area below the header → fewest captures. (The
-      // header stays permanently on top and is cropped out, so nothing flashes.)
-      const frameH = Math.max(120, Math.floor((availH - 8) / scale));
-      // Centre the (scaled) iframe horizontally; shift the crop's X offset to match.
-      const leftOffset = Math.max(0, Math.round((stageW - vp.width * scale) / 2));
-      const srcX = Math.round(leftOffset * dpr);
-      const srcY = Math.round(headerH * dpr);
-      const base = 4 + (i / N) * 92, span = (1 / N) * 92;
-      coverProgress(base, `Rendering ${vp.name}…`);
-      frame.style.left = leftOffset + "px";
-      frame.style.width = vp.width + "px";
-      frame.style.height = frameH + "px";
-      frame.style.transform = `scale(${scale})`;
-      captureLoading(true, `Loading ${vp.name}…`);
-      frame.src = "about:blank";
-      await sleep(60);
-      await loadFrame(frame, job.url);
-      await sleep(150);
-      let frameId = await getFrameId(tabId, targetHost);
-      if (frameId == null) {
-        throw new Error(`Couldn't access the page inside the frame for ${vp.name}. The site may block being embedded, or the login cookie didn't carry over.`);
-      }
-      // Seed the iframe's storage partition with the user's session once, then reload so
-      // the app boots authenticated (logged-in SPA capture, no per-site config). The
-      // partition persists across the remaining viewports, so we only need to do it once.
-      if (hasAuth && !primed) {
-        await frameEval(tabId, frameId, injectAuthState, [authState.local, authState.session, readableCookies]);
-        await loadFrame(frame, job.url);
+      try {
+        const { scale, availH } = fitFrame(vp.width);
+        const dpr = window.devicePixelRatio || 1;
+        // Each slice is as tall as the area below the header → fewest captures. (The
+        // header stays permanently on top and is cropped out, so nothing flashes.)
+        const frameH = Math.max(120, Math.floor(availH / scale));
+        const base = 4 + (i / N) * 92, span = (1 / N) * 92;
+        coverProgress(base, `Rendering ${vp.name}…`);
+        frame.style.width = vp.width + "px";
+        frame.style.height = frameH + "px";
+        captureLoading(true, `Loading ${vp.name}…`);
+        let early = await loadFrame(tabId, frame, job.url, stuck);
         await sleep(150);
-        frameId = await getFrameId(tabId, targetHost);
+        let frameId = await getFrameId(tabId, targetHost);
         if (frameId == null) {
-          throw new Error(`Couldn't access the page inside the frame for ${vp.name}. The site may block being embedded, or the login cookie didn't carry over.`);
+          throw new Error("Couldn't access the page inside the frame. The site may block being embedded, or the login cookie didn't carry over.");
         }
-        primed = true;
-      }
-      // SPA / client-rendered pages paint *after* load — wait for content to settle so
-      // we don't screenshot a blank white frame.
-      coverProgress(base + span * 0.1, `Rendering ${vp.name}…`);
-      const rw = await frameEval(tabId, frameId, frameWaitRender, [RENDER_WAIT_MS]);
-      if (DEBUG) dbg(`vp[${i}] ${vp.name} render-wait`, rw, "→ probe", await probeFrame(tabId, frameId));
-      // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
-      // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
-      // The banner check goes first: the sweep could hide the banner that explains a scroll lock.
-      if (job.options.hideCookies !== false) await frameEval(tabId, frameId, self.tabbyshotClearBanners, [self.TABBYSHOT_COOKIE_HIDE]);
-      await frameEval(tabId, frameId, self.tabbyshotAddCss, ["::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}\n" + hideCss]);
-      await frameEval(tabId, frameId, (hideFloating) => {
-        if (hideFloating) {
-          try {
-            const vh = window.innerHeight;
-            const all = document.body ? document.body.getElementsByTagName("*") : [];
-            for (let i = 0; i < all.length; i++) {
-              const el = all[i], pos = getComputedStyle(el).position;
-              if (pos === "fixed" || pos === "sticky") {
-                const r = el.getBoundingClientRect();
-                if (r.height && r.top > vh * 0.4) el.style.setProperty("display", "none", "important");
+        // Seed the iframe's storage partition with the user's session once, then reload so
+        // the app boots authenticated (logged-in SPA capture, no per-site config). The
+        // partition persists across the remaining viewports, so we only need to do it once.
+        if (hasAuth && !primed) {
+          await frameEval(tabId, frameId, injectAuthState, [authState.local, authState.session, readableCookies]);
+          early = await loadFrame(tabId, frame, job.url, stuck);
+          await sleep(150);
+          frameId = await getFrameId(tabId, targetHost);
+          if (frameId == null) {
+            throw new Error("Couldn't access the page inside the frame. The site may block being embedded, or the login cookie didn't carry over.");
+          }
+          primed = true;
+        }
+        await checkFrameLoaded(tabId, frameId);
+        // SPA / client-rendered pages paint *after* load — wait for content to settle so
+        // we don't screenshot a blank white frame.
+        coverProgress(base + span * 0.1, `Rendering ${vp.name}…`);
+        const rw = await frameEval(tabId, frameId, frameWaitRender, [RENDER_WAIT_MS, early]);
+        if (DEBUG) dbg(`vp[${i}] ${vp.name} render-wait`, rw, "→ probe", await probeFrame(tabId, frameId));
+        // Hide the iframe's scrollbar + cookie banners/user selectors, and (optionally)
+        // bottom-anchored fixed/sticky bars that would otherwise repeat down the page.
+        // The banner check goes first: the sweep could hide the banner that explains a scroll lock.
+        if (job.options.hideCookies !== false) await frameEval(tabId, frameId, self.tabbyshotClearBanners, [self.TABBYSHOT_COOKIE_HIDE]);
+        await frameEval(tabId, frameId, self.tabbyshotAddCss, ["::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}\n" + hideCss]);
+        await frameEval(tabId, frameId, (hideFloating) => {
+          if (hideFloating) {
+            try {
+              const vh = window.innerHeight;
+              const all = document.body ? document.body.getElementsByTagName("*") : [];
+              for (let i = 0; i < all.length; i++) {
+                const el = all[i], pos = getComputedStyle(el).position;
+                if (pos === "fixed" || pos === "sticky") {
+                  const r = el.getBoundingClientRect();
+                  if (r.height && r.top > vh * 0.4) el.style.setProperty("display", "none", "important");
+                }
               }
-            }
-          } catch (e) {}
+            } catch (e) {}
+          }
+        }, [job.options.hideFloating !== false]);
+        const onTile = (tile, tiles) => coverProgress(
+          base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
+          tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`
+        );
+        captureLoading(false);   // hide the loader so it isn't captured
+        const shot = await captureIframeShot(tabId, frameId, vp, job.options, scale, dpr, frameH, onTile, stuck);
+        await checkFrameLoaded(tabId, frameId); // again: it may have gone on to a page that is refused
+        if (scale < 1) shot.cssWidth = vp.width; // logical width is correct; image is scaled to fit
+        shot.colorScheme = scheme;
+        shots.push(shot);
+      } catch (e) {
+        checkAborted();
+        // One size that fails must not cost the others. A policy stops the ones after it too.
+        for (const v of e.policy ? job.viewports.slice(i) : [vp]) {
+          failed.push({ vpName: v.name, width: v.width, height: v.height, error: e.message });
         }
-      }, [job.options.hideFloating !== false]);
-      const onTile = (tile, tiles) => coverProgress(
-        base + (tiles > 1 ? (tile / tiles) * span : span * 0.6),
-        tiles > 1 ? `${vp.name} · ${tile}/${tiles}` : `Capturing ${vp.name}…`
-      );
-      captureLoading(false);   // hide the loader so it isn't captured
-      const shot = await captureIframeShot(tabId, frameId, vp, job.options, scale, dpr, frameH, srcX, srcY, onTile);
-      if (scale < 1) shot.cssWidth = vp.width; // logical width is correct; image is scaled to fit
-      shot.colorScheme = scheme;
-      shots.push(shot);
+        if (e.policy) break;
+      }
     }
+    if (!shots.length && failed.length) throw new Error(failed[0].error);
     coverProgress(100, "Finishing…");
-    return shots;
+    return { shots, failed };
   } finally {
     stage.hidden = true;
     captureLoading(false);
     frame.src = "about:blank";
     frame.style.colorScheme = "";
+    frame.style.top = "";
     captureWindowId = null;
     await chrome.runtime.sendMessage({ type: "vs-iframe-off" }).catch(() => {});
   }
@@ -462,14 +579,15 @@ async function run() {
     // Either the service worker captured via the hidden debugger, or it tells us to
     // capture here via an iframe (works with LastPass etc., reliable widths).
     let timer;
-    const rawShots = resp.useIframe
+    const { shots, failed = [] } = resp.useIframe
       ? await Promise.race([
           captureViaIframe(job),
           new Promise((_, rej) => { timer = setTimeout(() => { captureAborted = true; rej(new Error("Capture timed out — the page may not have loaded.")); }, 300000); }),
         ]).finally(() => clearTimeout(timer))
-      : resp.shots;
+      : resp;
 
-    state.shots = rawShots.map((s) => ({
+    state.failed = failed;
+    state.shots = shots.map((s) => ({
       ...s, id: uid(),
       filename: defaultFilename(s),
       include: true,
@@ -495,7 +613,8 @@ function updateInclCount() {
 }
 
 function renderResults() {
-  $("#results-title").textContent = `${state.shots.length} shot${state.shots.length === 1 ? "" : "s"} captured`;
+  $("#results-title").textContent = `${state.shots.length} shot${state.shots.length === 1 ? "" : "s"} captured` +
+    (state.failed.length ? `, ${state.failed.length} failed` : "");
   const listEl = $("#preview-list");
   listEl.innerHTML = "";
 
@@ -555,8 +674,29 @@ function renderResults() {
     ext.textContent = "." + extOf(s.mime);
     nameRow.append(nameInput, ext);
     body.append(vp, nameRow);
+    if (s.missing) {
+      const note = document.createElement("p");
+      note.className = "shot-note";
+      note.textContent = s.missing === 1 ? "1 picture was left out. It did not finish loading." : `${s.missing} pictures were left out. They did not finish loading.`;
+      body.append(note);
+    }
 
     li.append(wrap, body);
+    listEl.appendChild(li);
+  }
+  // Sizes that could not be captured: the reason, in the place of a picture.
+  for (const f of state.failed) {
+    const li = document.createElement("li");
+    li.className = "shot-card failed";
+    const name = document.createElement("b");
+    name.textContent = f.vpName;
+    const vp = document.createElement("div");
+    vp.className = "shot-vp";
+    vp.append(name, ` · ${f.width}×${f.height}`);
+    const why = document.createElement("p");
+    why.className = "shot-error";
+    why.textContent = `Not captured. ${f.error}`;
+    li.append(vp, why);
     listEl.appendChild(li);
   }
   updateInclCount();

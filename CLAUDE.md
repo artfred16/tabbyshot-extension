@@ -20,7 +20,7 @@ images, a ZIP, or a single PDF. See `README.md` for the user-facing overview and
   script is loaded into a `vm` context with a `chrome.*` stub + fake DOM (`test/harness.js`);
   top-level `const`s are read via `ctx.eval("name")`. Add a regression test with every fix,
   then still do the manual checks in `GUIDELINES.md`.
-- Current version: `manifest.json` → `version` (currently `1.2.0`).
+- Current version: `manifest.json` → `version` (currently `1.2.1`).
 
 ## Commands
 
@@ -39,14 +39,17 @@ release (bump → build → tag → GitHub release) is the `cut-release` skill.
 | File | Role | Key symbols |
 | --- | --- | --- |
 | `manifest.json` | MV3 manifest: name, permissions, `action` popup, `background` service worker. | — |
-| `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage.local`, then open `results.html?job=<id>`. | `DEFAULT_VIEWPORTS`, `DEFAULT_OPTIONS`, `startCapture`, `pruneOldJobs` |
+| `popup.html/.css/.js` | **Launcher.** Manage the viewport list + capture/hide options, save a "job" to `chrome.storage.local`, then open `results.html?job=<id>`. | `DEFAULT_OPTIONS`, `startCapture`, `pruneOldJobs` |
+| `viewports.js` | The default viewports, reading the stored list, and the export/import file: strict checks, and an import only ever **adds**. Shared by the popup and `sizes.html`. | `DEFAULT_VIEWPORTS`, `loadViewports`, `exportSizes`, `parseSizes`, `addSizes` |
+| `sizes.html/.css/.js` | **Export or import sizes**, linked from the popup. A tab because a file window can close a popup. | `exportFile`, `importFile` |
 | `background.js` | **Service worker.** Picks the capture engine; runs the **hidden (debugger)** engine; sets up `declarativeNetRequest` session rules for the **iframe** engine. | `runCapture`, `isDebuggerBlocked`, `captureHidden`, `captureViewportDebugger`, `iframeRulesOn`/`iframeRulesOff`/`iframeRulesOffForTab`, `computeClip`, `forcedScheme`, `MAX_DIM`, `DNR_HEADER_RULE`/`DNR_COOKIE_RULE` |
-| `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), packages to ZIP (JSZip) / PDF (pdf-lib) / images, downloads. | `run`, `captureViaIframe`, `getFrameId`, `captureIframeShot`, `buildZip`, `buildPdf`, `toJpegBytes`, `startDownload` |
-| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`) + `self.tabbyshotHideCss()` (cookie and user selectors as **separate** rules, so an invalid user selector can't void banner hiding), and two functions that run **inside the page** (keep them self-contained): `tabbyshotAddCss` (constructed stylesheet, because a strict CSP ignores an injected `<style>`) and `tabbyshotClearBanners` (home-made banners, leftover scroll lock). Shared by both engines. | `tabbyshotHideCss`, `tabbyshotAddCss`, `tabbyshotClearBanners` |
+| `results.html/.css/.js` | **Results tab.** Runs the **iframe** capture engine, shows a progress header, previews thumbnails (rename / include-exclude), packages to ZIP (JSZip) / PDF (pdf-lib) / images, downloads. | `run`, `captureViaIframe`, `getFrameId`, `captureIframeShot`, `captureSlice`, `buildZip`, `buildPdf`, `toJpegBytes`, `startDownload` |
+| `cookie-selectors.js` | Curated cookie-consent banner selectors (`self.TABBYSHOT_COOKIE_HIDE`) + `self.tabbyshotHideCss()` (cookie and user selectors as **separate** rules, so an invalid user selector can't void banner hiding), and two functions that run **inside the page** (keep them self-contained): `tabbyshotAddCss` (constructed stylesheet, because a strict CSP ignores an injected `<style>`) and `tabbyshotClearBanners` (home-made banners, leftover scroll lock). Also recognises a screenshot policy's error text. Shared by both engines. | `tabbyshotHideCss`, `tabbyshotAddCss`, `tabbyshotClearBanners`, `tabbyshotPolicyBlocked` |
+| `page-wait.js` | **Waiting for pictures**, shared by both engines. `tabbyshotWaitPictures` runs **inside the page** (keep it self-contained): it goes on while things arrive and gives up after `TABBYSHOT_PICTURE_IDLE_MS` without any. `tabbyshotUntilLoaded` races it against the load event. | `tabbyshotWaitPictures`, `tabbyshotUntilLoaded` |
 | `lib/jszip.min.js`, `lib/pdf-lib.min.js` | **Vendored** third-party libs (ZIP / PDF). No network/CDN. | — |
 | `icons/icon.svg`, `icons/icon-small.svg` | Hand-written icon sources (viewfinder + tabby; simplified 16px variant). | — |
 | `icons/render-icons.sh` | Fallback SVG→PNG renderer (headless Chrome + Pillow). | — |
-| `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM); `banner-pages.test.js` runs the banner hiding on `pages/*.html` in an installed Chrome, headless (skipped without one). Not shipped. | `load`, `makeChrome` |
+| `test/` | `node:test` unit tests + `harness.js` (chrome stub, fake DOM); `banner-pages.test.js` runs the banner hiding on `pages/*.html` in an installed Chrome, headless (skipped without one); `capture.test.js` + `browser.js` run whole captures there, in both engines. Not shipped. | `load`, `makeChrome`, `startBrowser` |
 | `about.html/.css/.js` | **About page**, opened in a tab from the popup footer: icon, tagline, version (from the manifest), Buy me a coffee, releases page, portfolio. Static links only. | — |
 | `build.sh` | Packages a whitelisted Web Store zip (manifest at root). | — |
 | `make-promo.py` | Turns raw screenshots into 1280×800 listing tiles (Pillow). | — |
@@ -102,7 +105,7 @@ These are load-bearing; several are asserted in the **published privacy policy**
    browser loading the *user's chosen* page into the capture iframe/tab.
 2. **No remote code or external resources.** No CDN scripts/styles/fonts/images; libs are
    vendored in `lib/` and loaded locally. No `eval`/`new Function` on remote input. The
-   only `importScripts` target is the local `cookie-selectors.js`.
+   only `importScripts` targets are the local `cookie-selectors.js` and `page-wait.js`.
 3. **Cookies are read locally and only re-attached to the same site they belong to** — never
    copied anywhere else.
 4. **Permissions are minimal and each is justified in the Web Store.** Adding a permission
@@ -144,6 +147,25 @@ vanilla DOM, match the surrounding comment density, no new dependencies.
 - `chrome.tabs.captureVisibleTab` only captures the **active** window and hangs on
   background windows on macOS — which is why the iframe engine renders *inside* the
   visible results tab rather than a separate window.
+- The window can change **during** an iframe capture (the "started debugging this browser" bar
+  shows and hides, the user resizes), so `captureSlice` measures it for every slice. Never
+  reuse a size from the start of the capture: that left empty strips between slices.
+- To test the iframe engine from Playwright, use `viewport: null` and
+  `--force-device-scale-factor`. Its emulated `deviceScaleFactor` changes `devicePixelRatio`
+  but not what `captureVisibleTab` returns, so the capture can't work there.
+- A refused page still has the address we asked for in `getAllFrames`; what gives it away is
+  that no script can run in Chrome's error page (`checkFrameLoaded`). A failed size is listed
+  in the results next to the ones that worked.
+- **A stuck picture keeps the load event from ever firing**, and an iframe is loaded again for every
+  size. So never wait for that event alone, and pass the capture's `stuck` set to every wait: it holds
+  what was given up on. Half-arrived pictures, scripts and styles get the full wait, because their
+  progress can't be seen and a late script may still build the page.
+- **Never await a long promise in a script injected into the capture frame while it loads.** Chrome holds
+  back the page's load event until it settles. `tabbyshotWaitPictures` is asked again and again instead.
+- **Work or school policies.** `DisableScreenshots` stops `captureVisibleTab`, and may refuse
+  the debugger: say so, there is no fallback. `runtime_blocked_hosts` refuses the debugger on
+  *every* site ("Host access is restricted by policy") but the iframe engine still works on the
+  allowed ones, so that one does fall back.
 - Cross-site iframes get **partitioned** storage/cookies, so client-side consent flags
   don't carry over → cookie banners reappear; that's why there's selector-based hiding
   (`cookie-selectors.js`) plus the "hide floating bars" option. When a real site gets past it,

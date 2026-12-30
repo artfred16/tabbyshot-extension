@@ -6,7 +6,7 @@ const { load, makeChrome, tick } = require("./harness");
 async function popup(tab) {
   const chrome = makeChrome();
   chrome.tabs.query = async () => (tab ? [tab] : []);
-  const ctx = load("popup.js", { chrome, dom: true });
+  const ctx = load(["viewports.js", "popup.js"], { chrome, dom: true });
   await tick(20);
   return { ctx, chrome };
 }
@@ -51,7 +51,7 @@ test("color scheme persists across popup opens; junk values fall back to auto", 
     const chrome = makeChrome();
     await chrome.storage.local.set({ options: { colorScheme: stored } });
     chrome.tabs.query = async () => [{ id: 1, url: "https://example.com/" }];
-    const ctx = load("popup.js", { chrome, dom: true });
+    const ctx = load(["viewports.js", "popup.js"], { chrome, dom: true });
     await tick(20);
     assert.deepEqual(checked(ctx), [want], stored);
   }

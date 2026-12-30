@@ -15,7 +15,10 @@ FILES=(
   manifest.json
   background.js
   cookie-selectors.js
+  page-wait.js
+  viewports.js
   popup.html popup.css popup.js
+  sizes.html sizes.css sizes.js
   about.html about.css about.js
   results.html results.css results.js
   lib/jszip.min.js lib/pdf-lib.min.js
